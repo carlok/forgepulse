@@ -645,7 +645,7 @@ impl Store {
         let query = format!(
             "SELECT total FROM {table} WHERE repository_name=? AND day<=? ORDER BY day DESC LIMIT 1"
         );
-        let before_window = sqlx::query_scalar::<_, i64>(&query)
+        let before_window = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
             .bind(repository_name)
             .bind(&cutoff)
             .fetch_optional(&self.pool)
@@ -669,7 +669,7 @@ impl Store {
                     let query = format!(
                         "SELECT total FROM {table} WHERE repository_name=? AND day<=? ORDER BY day ASC LIMIT 1"
                     );
-                    let Some(first) = sqlx::query_scalar::<_, i64>(&query)
+                    let Some(first) = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
                         .bind(repository_name)
                         .bind(as_of)
                         .fetch_optional(&self.pool)
@@ -686,7 +686,7 @@ impl Store {
         let query = format!(
             "SELECT total FROM {table} WHERE repository_name=? AND day<=? ORDER BY day DESC LIMIT 1"
         );
-        let latest = sqlx::query_scalar::<_, i64>(&query)
+        let latest = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
             .bind(repository_name)
             .bind(as_of)
             .fetch_optional(&self.pool)
