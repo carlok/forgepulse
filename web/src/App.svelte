@@ -7,7 +7,7 @@
   import { exportUrl, loadDashboard, loadHealth, loadRepository, loadStarEvents, loadSyncRuns, triggerSync, type Dashboard, type RepositoryDetail, type StarEvent } from './lib/api';
   import { formatPercent, formatStatistic, ordinal, selectedStatistics, type StatisticMetric } from './lib/stats';
   import { CHART_COLORS } from './lib/theme';
-  import { seriesValues, unionDays } from './lib/charts';
+  import { chartCsv, chartCsvFilename, seriesValues, unionDays, type NamedSeries } from './lib/charts';
   import { formatUpdatedAt } from './lib/time';
   import { trendPresentation } from './lib/trend';
   import { buildLabel } from './lib/api';
@@ -261,41 +261,62 @@
   // axis tooltip still marks the hovered point.
   const LINE = { type: 'line', smooth: true, showSymbol: false } as const;
 
-  function renderDashboardChart() {
-    chart ??= echarts.init(chartElement, 'dark');
+  interface ChartData { days: string[]; series: NamedSeries[]; }
+
+  // The same series feed both the chart and its CSV export, so the file matches what is drawn.
+  function dashboardChartData(): ChartData {
     const clonePoints = dashboard?.chart ?? [];
     const viewPoints = dashboard?.views_chart ?? [];
     const days = unionDays(clonePoints, viewPoints);
-    chart.setOption({
+    return { days, series: [
+      { name: 'Total clones', values: seriesValues(days, clonePoints, 'total_clones') },
+      { name: 'Unique cloners', values: seriesValues(days, clonePoints, 'unique_cloners') },
+      { name: 'Views', values: seriesValues(days, viewPoints, 'count') },
+      { name: 'Unique viewers', values: seriesValues(days, viewPoints, 'uniques') }
+    ] };
+  }
+
+  function repositoryChartData(): ChartData {
+    const clonePoints = detail?.clones ?? [];
+    const viewPoints = detail?.views ?? [];
+    const days = unionDays(clonePoints, viewPoints);
+    return { days, series: [
+      { name: 'Clones', values: seriesValues(days, clonePoints, 'count') },
+      { name: 'Unique cloners', values: seriesValues(days, clonePoints, 'uniques') },
+      { name: 'Views', values: seriesValues(days, viewPoints, 'count') },
+      { name: 'Unique viewers', values: seriesValues(days, viewPoints, 'uniques') }
+    ] };
+  }
+
+  function chartOption({ days, series }: ChartData) {
+    return {
       backgroundColor: 'transparent', color: CHART_COLORS, tooltip: { trigger: 'axis' },
-      legend: { top: 0, data: ['Total clones', 'Unique cloners', 'Views', 'Unique viewers'] },
+      legend: { top: 0, data: series.map((entry) => entry.name) },
       grid: { left: 42, right: 18, top: 48, bottom: 30 },
       xAxis: { type: 'category', data: days }, yAxis: { type: 'value', minInterval: 1 },
-      series: [
-        { ...LINE, name: 'Total clones', data: seriesValues(days, clonePoints, 'total_clones'), areaStyle: { opacity: 0.08 } },
-        { ...LINE, name: 'Unique cloners', data: seriesValues(days, clonePoints, 'unique_cloners') },
-        { ...LINE, name: 'Views', data: seriesValues(days, viewPoints, 'count') },
-        { ...LINE, name: 'Unique viewers', data: seriesValues(days, viewPoints, 'uniques') }
-      ]
-    }, true);
+      series: series.map((entry) => ({ ...LINE, name: entry.name, data: entry.values, ...(entry.name === 'Total clones' ? { areaStyle: { opacity: 0.08 } } : {}) }))
+    };
+  }
+
+  function renderDashboardChart() {
+    chart ??= echarts.init(chartElement, 'dark');
+    chart.setOption(chartOption(dashboardChartData()), true);
   }
 
   function renderRepositoryChart() {
     detailChart ??= echarts.init(detailChartElement, 'dark');
-    const clonePoints = detail?.clones ?? [];
-    const viewPoints = detail?.views ?? [];
-    const days = unionDays(clonePoints, viewPoints);
-    detailChart.setOption({
-      backgroundColor: 'transparent', color: CHART_COLORS, tooltip: { trigger: 'axis' },
-      legend: { top: 0, data: ['Clones', 'Unique cloners', 'Views', 'Unique viewers'] },
-      grid: { left: 42, right: 18, top: 48, bottom: 30 }, xAxis: { type: 'category', data: days }, yAxis: { type: 'value', minInterval: 1 },
-      series: [
-        { ...LINE, name: 'Clones', data: seriesValues(days, clonePoints, 'count') },
-        { ...LINE, name: 'Unique cloners', data: seriesValues(days, clonePoints, 'uniques') },
-        { ...LINE, name: 'Views', data: seriesValues(days, viewPoints, 'count') },
-        { ...LINE, name: 'Unique viewers', data: seriesValues(days, viewPoints, 'uniques') }
-      ]
-    }, true);
+    detailChart.setOption(chartOption(repositoryChartData()), true);
+  }
+
+  /** Downloads the chart's data as CSV, keeping only the series switched on in its legend. */
+  function downloadChartCsv(instance: echarts.ECharts | undefined, data: ChartData, scope: string) {
+    const legend = (instance?.getOption() as { legend?: { selected?: Record<string, boolean> }[] } | undefined)?.legend?.[0];
+    const blob = new Blob([chartCsv(data.days, data.series, legend?.selected)], { type: 'text/csv;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = chartCsvFilename(scope, data.days);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 0);
   }
 </script>
 
@@ -320,7 +341,7 @@
           <article in:fly={{ y: 8, duration: 260, delay: 80 }}><span>Total views</span><strong>{detail.summary.total_views}</strong></article>
           <article in:fly={{ y: 8, duration: 260, delay: 120 }}><span>Stars</span><strong>{detail.summary.stars}</strong></article>
         </div>
-        <section class="panel" in:fade={{ duration: 220 }}><div class="panel-title"><div><h2>Traffic over time</h2><span>Stored clone and view history</span></div></div><div class="detail-chart" bind:this={detailChartElement}></div></section>
+        <section class="panel" in:fade={{ duration: 220 }}><div class="panel-title"><div><h2>Traffic over time</h2><span>Stored clone and view history</span></div><button type="button" class="button chart-csv" title="Download the series shown in the legend as CSV" on:click={() => downloadChartCsv(detailChart, repositoryChartData(), selectedRepository ?? 'repository')}><Download size={14} />CSV</button></div><div class="detail-chart" bind:this={detailChartElement}></div></section>
         <div class="detail-grid"><section class="panel"><div class="panel-title"><h2>Top referrers</h2><span>{detail.referrers.length} stored</span></div><div class="scroll"><table><thead><tr><th>Referrer</th><th>Views</th><th>Unique</th></tr></thead><tbody>{#each detail.referrers as item}<tr><td>{#if referrerUrl(item.referrer)}<a class="repository-link" href={referrerUrl(item.referrer)} target="_blank" rel="noreferrer">{item.referrer}</a>{:else}{item.referrer}{/if}</td><td>{item.count}</td><td>{item.uniques}</td></tr>{:else}<tr><td colspan="3">No referrer snapshots yet.</td></tr>{/each}</tbody></table></div></section><section class="panel"><div class="panel-title"><h2>Popular paths</h2><span>{detail.paths.length} stored</span></div><div class="scroll"><table><thead><tr><th>Path</th><th>Views</th><th>Unique</th></tr></thead><tbody>{#each detail.paths as item}<tr><td><a class="repository-link" title={item.title} href={`https://github.com${item.path}`} target="_blank" rel="noreferrer">{item.path}</a></td><td>{item.count}</td><td>{item.uniques}</td></tr>{:else}<tr><td colspan="3">No path snapshots yet.</td></tr>{/each}</tbody></table></div></section></div>
       {:else}<p class="loading">Loading repository history…</p>{/if}
     {:else if showingStars}
@@ -342,7 +363,7 @@
         </div>
         <div class="grid">
           <section class="panel table-panel" in:fade={{ duration: 220 }}><div class="panel-title"><h2>Repository signal</h2><div class="ranking-toggle" aria-label="Ranking view"><button class:active={ranking === 'human_attention'} on:click={() => setRanking('human_attention')}>Human attention</button><button class:active={ranking === 'clone_volume'} on:click={() => setRanking('clone_volume')}>Clone volume</button></div></div><div class="scroll"><table><thead><tr><th class="rank-share">{ranking === 'human_attention' ? 'Attention' : 'Rank'}</th><th>Name</th>{#if ranking === 'clone_volume'}<th><button class="sort-header" class:active={sortField === 'stars'} on:click={() => toggleSort('stars')}>Stars{#if sortField === 'stars'}{#if sortDir === 'desc'}<ChevronDown size={12} />{:else}<ChevronUp size={12} />{/if}{/if}</button></th><th><button class="sort-header" class:active={sortField === 'total_views'} on:click={() => toggleSort('total_views')}>Views{#if sortField === 'total_views'}{#if sortDir === 'desc'}<ChevronDown size={12} />{:else}<ChevronUp size={12} />{/if}{/if}</button></th><th><button class="sort-header" class:active={sortField === 'total_clones'} on:click={() => toggleSort('total_clones')}>Clones{#if sortField === 'total_clones'}{#if sortDir === 'desc'}<ChevronDown size={12} />{:else}<ChevronUp size={12} />{/if}{/if}</button></th>{:else}<th>Stars</th><th>Views</th><th>Clones</th>{/if}<th>1d</th><th>7d</th><th>30d</th></tr></thead><tbody>{#each dashboard.items as item (item.name)}<tr animate:flip={{ duration: 220 }}><td class="rank-share">{#if ranking === 'human_attention'}<span title={item.human_attention.score === 0 ? NO_SIGNAL_TITLE : attentionTitle(item)}>{attentionRankLabel(item, ordinal)}{#if inBothTopN(item)}<span class="top-both" title="Top 10 in both Human attention and Clone volume"><Award size={12} /></span>{/if}</span><span class="rank-secondary" title={attentionTitle(item)}>{item.human_attention.score === null ? 'N/A' : item.human_attention.score.toFixed(2)}</span>{#if showAttentionTrend(item)}<span class="rank-trend" style={`color: ${trendPresentation(item.attention_rank_trend).color}`} title={trendPresentation(item.attention_rank_trend).label}><svelte:component this={trendPresentation(item.attention_rank_trend).icon} size={12} /></span>{/if}{:else}<span>{ordinal(item.clone_rank)}{#if inBothTopN(item)}<span class="top-both" title="Top 10 in both Human attention and Clone volume"><Award size={12} /></span>{/if}</span><span class="rank-secondary">{formatPercent(item.clone_share_percent)}</span><span class="rank-trend" style={`color: ${trendPresentation(item.clone_rank_trend).color}`} title={trendPresentation(item.clone_rank_trend).label}><svelte:component this={trendPresentation(item.clone_rank_trend).icon} size={12} /></span>{/if}</td><td><a class="repository-link" href={`/repositories/${item.name}`} on:click={(event) => navigate(event, () => openRepository(item.name))}>{item.name}</a><small>{item.description}</small>{#if item.diagnoses.length}<div class="diagnoses">{#each item.diagnoses as diagnosis}<div class="diagnosis-detail"><span class="diagnosis">{diagnosisLabel(diagnosis.kind)}</span><small>{diagnosis.evidence.join(' · ')}</small></div>{/each}</div>{/if}</td><td><a class="repository-link" href={`https://github.com/${item.name}/stargazers`} target="_blank" rel="noreferrer">{item.stars}</a></td><td>{item.total_views}</td><td class:above-median={medianClones !== null && item.clone_daily_median !== null && item.clone_daily_median > medianClones}>{item.total_clones}</td><td>{item.clones_1d}</td><td>{item.clones_7d}</td><td>{item.clones_30d}</td></tr>{/each}</tbody></table></div>{#if totalPages > 1}<div class="pager"><span>Page {page} of {totalPages}</span><div class="pager-controls"><button class="button" disabled={page <= 1} on:click={() => goToPage(page - 1)}><ChevronLeft size={14} />Prev</button><button class="button" disabled={page >= totalPages} on:click={() => goToPage(page + 1)}>Next<ChevronRight size={14} /></button></div></div>{/if}</section>
-          <section class="panel chart-panel" in:fade={{ duration: 220, delay: 60 }}><div class="panel-title"><div><h2>Clones &amp; views over time</h2><span>Total events and unique visitors</span></div></div><div class="chart" bind:this={chartElement}></div><div class="stats-header"><h2>Daily clone statistics</h2><div class="segmented"><button class:active={metric === 'total'} on:click={() => metric = 'total'}>Total clones</button><button class:active={metric === 'unique'} on:click={() => metric = 'unique'}>Unique cloners</button></div></div>{#if stats}<div class="statistics"><div><span title="Average value per day across the shown period.">Mean</span><strong>{formatStatistic(stats.mean)}</strong></div><div><span title="Middle value: half the days are at or below this.">Median</span><strong>{formatStatistic(stats.median)}</strong></div><div><span title="Squared spread from the mean — large scale, compare via standard deviation instead.">Variance</span><strong>{formatStatistic(stats.population_variance)}</strong></div><div><span title="Typical spread from the mean, in the same units as the data.">Std. dev.</span><strong>{formatStatistic(stats.population_standard_deviation)}</strong></div><div><span title="Lowest value across the shown period.">Minimum</span><strong>{formatStatistic(stats.minimum, true)}</strong></div><div><span title="Highest value across the shown period.">Maximum</span><strong>{formatStatistic(stats.maximum, true)}</strong></div><div><span title="95th percentile — 95% of days were at or below this value.">P95</span><strong>{formatStatistic(stats.p95, true)}</strong></div></div>{/if}</section>
+          <section class="panel chart-panel" in:fade={{ duration: 220, delay: 60 }}><div class="panel-title"><div><h2>Clones &amp; views over time</h2><span>Total events and unique visitors</span></div><button type="button" class="button chart-csv" title="Download the series shown in the legend as CSV" on:click={() => downloadChartCsv(chart, dashboardChartData(), 'dashboard')}><Download size={14} />CSV</button></div><div class="chart" bind:this={chartElement}></div><div class="stats-header"><h2>Daily clone statistics</h2><div class="segmented"><button class:active={metric === 'total'} on:click={() => metric = 'total'}>Total clones</button><button class:active={metric === 'unique'} on:click={() => metric = 'unique'}>Unique cloners</button></div></div>{#if stats}<div class="statistics"><div><span title="Average value per day across the shown period.">Mean</span><strong>{formatStatistic(stats.mean)}</strong></div><div><span title="Middle value: half the days are at or below this.">Median</span><strong>{formatStatistic(stats.median)}</strong></div><div><span title="Squared spread from the mean — large scale, compare via standard deviation instead.">Variance</span><strong>{formatStatistic(stats.population_variance)}</strong></div><div><span title="Typical spread from the mean, in the same units as the data.">Std. dev.</span><strong>{formatStatistic(stats.population_standard_deviation)}</strong></div><div><span title="Lowest value across the shown period.">Minimum</span><strong>{formatStatistic(stats.minimum, true)}</strong></div><div><span title="Highest value across the shown period.">Maximum</span><strong>{formatStatistic(stats.maximum, true)}</strong></div><div><span title="95th percentile — 95% of days were at or below this value.">P95</span><strong>{formatStatistic(stats.p95, true)}</strong></div></div>{/if}</section>
         </div>
       {:else}<p class="loading">Loading local history…</p>{/if}
     {/if}

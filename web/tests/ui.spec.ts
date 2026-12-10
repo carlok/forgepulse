@@ -71,3 +71,25 @@ test('the sidebar collapses to a top bar on laptop-width windows', async ({ page
   await page.setViewportSize({ width: 1700, height: 982 });
   expect((await page.locator('aside').boundingBox())!.width).toBeLessThan(400);
 });
+
+test('the dashboard chart downloads its series as CSV', async ({ page }) => {
+  await page.route('**/api/v1/dashboard**', (route) => route.fulfill({
+    json: {
+      ranking: 'human_attention', items, total_count: items.length, total_stars: 8, total_forks: 0,
+      total_views: 40, total_clones: 400,
+      chart: [{ day: '2026-01-01', total_clones: 10, unique_cloners: 4 }, { day: '2026-01-02', total_clones: 3, unique_cloners: 1 }],
+      views_chart: [{ day: '2026-01-02', count: 7, uniques: 2 }],
+      total_clone_statistics: null, unique_clone_statistics: null, repository_clone_daily_median: null
+    }
+  }));
+  await page.goto('/');
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('.chart-panel').getByRole('button', { name: 'CSV' }).click()
+  ]);
+  expect(download.suggestedFilename()).toBe('forgepulse-dashboard-2026-01-01_2026-01-02.csv');
+  const body = await (await download.createReadStream()).toArray();
+  expect(Buffer.concat(body).toString()).toBe(
+    'day,Total clones,Unique cloners,Views,Unique viewers\n2026-01-01,10,4,0,0\n2026-01-02,3,1,7,2\n'
+  );
+});
