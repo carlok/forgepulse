@@ -3,7 +3,7 @@ use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::Context;
 use forgepulse_server::{
     api::{AppState, router},
-    commits::MyAuthors,
+    commits::{MyAuthors, MyJobs},
     github::GitHubCollector,
     store::Store,
 };
@@ -26,6 +26,8 @@ async fn main() -> anyhow::Result<()> {
         store.seed_demo().await?;
     }
     store.fail_interrupted_sync_runs().await?;
+    let my_jobs = MyJobs::parse(&env::var("FORGEPULSE_MY_JOBS").unwrap_or_default())
+        .context("parse FORGEPULSE_MY_JOBS")?;
     let collector = env::var("FORGEPULSE_GITHUB_TOKEN")
         .ok()
         .filter(|token| !token.is_empty())
@@ -35,9 +37,11 @@ async fn main() -> anyhow::Result<()> {
                 env::var("FORGEPULSE_FILTER").unwrap_or_else(|_| "carlok/*".to_string()),
             )
             .map(|collector| {
-                collector.with_my_authors(MyAuthors::parse(
-                    &env::var("FORGEPULSE_MY_AUTHORS").unwrap_or_default(),
-                ))
+                collector
+                    .with_my_authors(MyAuthors::parse(
+                        &env::var("FORGEPULSE_MY_AUTHORS").unwrap_or_default(),
+                    ))
+                    .with_my_jobs(my_jobs)
             })
         })
         .transpose()?;

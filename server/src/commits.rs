@@ -1,5 +1,8 @@
 //! Reads commit history over GraphQL and decides on whose behalf each commit was made.
 
+use anyhow::Context;
+use chrono::{DateTime, NaiveTime, Timelike};
+use chrono_tz::Tz;
 use serde::Deserialize;
 
 /// Bump when the classification below changes, so stored commits are re-read and re-classified.
@@ -11,7 +14,8 @@ pub enum Actor {
     Me,
     /// A coding agent committing under its own account.
     Agent,
-    /// Any other automation, such as Dependabot or GitHub Actions.
+    /// Any other automation, such as Dependabot, GitHub Actions or a job listed in
+    /// `FORGEPULSE_MY_JOBS`.
     Bot,
     /// Somebody else's work. Stored, never shown.
     Other,
@@ -51,6 +55,11 @@ pub struct MyAuthors {
     entries: Vec<(String, String)>,
 }
 
+/// Settings name a repository with or without its owner.
+fn covers(scope: &str, repository: &str) -> bool {
+    scope == repository || Some(scope) == repository.rsplit('/').next()
+}
+
 impl MyAuthors {
     pub fn parse(raw: &str) -> Self {
         Self {
@@ -64,14 +73,89 @@ impl MyAuthors {
     }
 
     fn contains(&self, repository: &str, name: &str) -> bool {
-        let short = repository.rsplit('/').next().unwrap_or(repository);
         self.entries
             .iter()
-            .any(|(scope, author)| (scope == short || scope == repository) && author == name)
+            .any(|(scope, author)| covers(scope, repository) && author == name)
     }
 
     pub fn rules(&self) -> String {
         format!("{RULES_VERSION}|{}", self.raw)
+    }
+}
+
+/// Scheduled jobs that commit under the owner's account, each recognised by its repository and a
+/// daily time window: `repo@07:00-07:10 Europe/Rome,other-repo@23:00-23:05 UTC`.
+#[derive(Clone, Debug, Default)]
+pub struct MyJobs {
+    entries: Vec<Job>,
+}
+
+#[derive(Clone, Debug)]
+struct Job {
+    raw: String,
+    repository: String,
+    from: NaiveTime,
+    /// The whole of this minute is included.
+    to: NaiveTime,
+    zone: Tz,
+}
+
+impl Job {
+    fn parse(raw: &str) -> anyhow::Result<Self> {
+        let (repository, schedule) = raw.split_once('@').context("no @ after the repository")?;
+        let (window, zone) = schedule
+            .trim()
+            .split_once(' ')
+            .context("no time zone after the times")?;
+        let (from, to) = window.split_once('-').context("no - between the times")?;
+        let time = |text: &str| {
+            NaiveTime::parse_from_str(text, "%H:%M").with_context(|| format!("bad time {text}"))
+        };
+        let job = Self {
+            raw: raw.to_string(),
+            repository: repository.trim().to_string(),
+            from: time(from)?,
+            to: time(to)?,
+            zone: zone
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("unknown time zone {}", zone.trim()))?,
+        };
+        anyhow::ensure!(job.from <= job.to, "the window ends before it starts");
+        Ok(job)
+    }
+
+    fn runs_at(&self, time: &str) -> bool {
+        DateTime::parse_from_rfc3339(time).is_ok_and(|time| {
+            let local = time.with_timezone(&self.zone).time();
+            let minute = |time: NaiveTime| (time.hour(), time.minute());
+            (minute(self.from)..=minute(self.to)).contains(&minute(local))
+        })
+    }
+}
+
+impl MyJobs {
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        let entries = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| Job::parse(entry).with_context(|| format!("job {entry:?}")))
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Self { entries })
+    }
+
+    fn of<'a>(&'a self, repository: &'a str) -> impl Iterator<Item = &'a Job> {
+        self.entries
+            .iter()
+            .filter(move |job| covers(&job.repository, repository))
+    }
+
+    /// Only the jobs of `repository`, so that listing one re-reads just that history.
+    pub fn rules(&self, repository: &str) -> String {
+        self.of(repository)
+            .map(|job| format!("|{}", job.raw))
+            .collect()
     }
 }
 
@@ -243,6 +327,7 @@ pub struct Classifier<'a> {
     pub repository: &'a str,
     pub viewer: &'a str,
     pub my_authors: &'a MyAuthors,
+    pub my_jobs: &'a MyJobs,
 }
 
 impl Classifier<'_> {
@@ -268,7 +353,14 @@ impl Classifier<'_> {
         let assistant_named = node.authors.nodes.iter().find_map(Self::identity_assistant);
         let actor = match &node.author {
             None => Actor::Other,
-            Some(author) if self.is_me(author) => Actor::Me,
+            Some(author) if self.is_me(author) => {
+                let mut jobs = self.my_jobs.of(self.repository);
+                if jobs.any(|job| job.runs_at(&node.authored_date)) {
+                    Actor::Bot
+                } else {
+                    Actor::Me
+                }
+            }
             Some(author) if self.is_another_person(author) => Actor::Other,
             Some(author) => {
                 let names_a_person = node
@@ -334,10 +426,26 @@ mod tests {
         co_authors: &[serde_json::Value],
         pull_request: Option<(&str, &str)>,
     ) -> Commit {
+        classify_at(
+            "2026-12-01T10:00:00Z",
+            repository,
+            author,
+            co_authors,
+            pull_request,
+        )
+    }
+
+    fn classify_at(
+        time: &str,
+        repository: &str,
+        author: serde_json::Value,
+        co_authors: &[serde_json::Value],
+        pull_request: Option<(&str, &str)>,
+    ) -> Commit {
         let mut authors = vec![author.clone()];
         authors.extend_from_slice(co_authors);
         let node = serde_json::from_value(serde_json::json!({
-            "oid": "a", "authoredDate": "2026-12-01T10:00:00Z", "committedDate": "2026-12-01T10:00:00Z",
+            "oid": "a", "authoredDate": time, "committedDate": time,
             "additions": 5, "deletions": 2, "changedFilesIfAvailable": 1, "messageHeadline": "x",
             "parents": { "totalCount": 1 }, "author": author, "authors": { "nodes": authors },
             "associatedPullRequests": { "nodes": pull_request.map(|(kind, login)| vec![
@@ -349,6 +457,8 @@ mod tests {
             repository,
             viewer: "carlok",
             my_authors: &MyAuthors::parse("tools:Old Name, notes:Laptop"),
+            my_jobs: &MyJobs::parse("blog@07:00-07:10 Europe/Rome,late@23:50-23:59 UTC")
+                .expect("jobs"),
         }
         .commit(node)
     }
@@ -381,6 +491,53 @@ mod tests {
             classify("carlok/tools", impostor, &[], None).actor,
             Actor::Other
         );
+    }
+
+    #[test]
+    fn a_scheduled_job_is_a_bot_in_its_window_all_year_round() {
+        let actor = |repository, time, login| {
+            classify_at(time, repository, person(Some(login), "Name"), &[], None).actor
+        };
+        // 07:04 in Rome is 05:04 UTC in summer and 06:04 in winter.
+        for time in ["2026-07-01T05:04:00Z", "2026-12-01T06:04:00Z"] {
+            assert_eq!(actor("carlok/blog", time, "carlok"), Actor::Bot);
+            assert_eq!(actor("carlok/other", time, "carlok"), Actor::Me);
+            assert_eq!(actor("carlok/blog", time, "stranger"), Actor::Other);
+        }
+        for (time, expected) in [
+            ("2026-12-01T05:59:59Z", Actor::Me),
+            ("2026-12-01T06:00:00Z", Actor::Bot),
+            ("2026-12-01T06:10:59Z", Actor::Bot),
+            ("2026-12-01T06:11:00Z", Actor::Me),
+            ("2026-12-01T05:04:00Z", Actor::Me),
+        ] {
+            assert_eq!(actor("carlok/blog", time, "carlok"), expected, "{time}");
+        }
+        let last_second = "2026-12-01T23:59:59Z";
+        assert_eq!(actor("carlok/late", last_second, "carlok"), Actor::Bot);
+    }
+
+    #[test]
+    fn listing_a_job_changes_the_rules_of_its_repository_only() {
+        let jobs =
+            MyJobs::parse(" blog@07:00-07:10 Europe/Rome, ,me/x@23:00-23:59 UTC ").expect("jobs");
+        assert_eq!(jobs.rules("carlok/blog"), "|blog@07:00-07:10 Europe/Rome");
+        assert_eq!(jobs.rules("carlok/x"), "");
+        assert!(MyJobs::parse("").expect("none").entries.is_empty());
+    }
+
+    #[test]
+    fn a_mistyped_job_is_refused() {
+        for raw in [
+            "blog",
+            "blog@07:00 UTC",
+            "blog@07:00-07:10",
+            "blog@7am-8am UTC",
+            "blog@07:10-07:00 UTC",
+            "blog@07:00-07:10 Europe/Nowhere",
+        ] {
+            assert!(MyJobs::parse(raw).is_err(), "{raw}");
+        }
     }
 
     #[test]

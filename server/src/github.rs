@@ -13,7 +13,9 @@ use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
 use crate::{
-    commits::{Classifier, Commit, HEAD_QUERY, HISTORY_QUERY, HeadData, HistoryData, MyAuthors},
+    commits::{
+        Classifier, Commit, HEAD_QUERY, HISTORY_QUERY, HeadData, HistoryData, MyAuthors, MyJobs,
+    },
     models::Repository,
     store::Store,
 };
@@ -27,6 +29,7 @@ pub struct GitHubCollector {
     filter: String,
     base_url: String,
     my_authors: MyAuthors,
+    my_jobs: MyJobs,
     syncing: Arc<AtomicBool>,
 }
 
@@ -179,11 +182,17 @@ impl GitHubCollector {
             filter,
             base_url: base_url.trim_end_matches('/').to_string(),
             my_authors: MyAuthors::default(),
+            my_jobs: MyJobs::default(),
             syncing: Arc::new(AtomicBool::new(false)),
         })
     }
 
     /// Commit-author names that are the owner but not linked to an account.
+    pub fn with_my_jobs(mut self, my_jobs: MyJobs) -> Self {
+        self.my_jobs = my_jobs;
+        self
+    }
+
     pub fn with_my_authors(mut self, my_authors: MyAuthors) -> Self {
         self.my_authors = my_authors;
         self
@@ -452,7 +461,7 @@ impl GitHubCollector {
         let Some(head) = head.repository.and_then(|node| node.into_head()) else {
             return Ok(());
         };
-        let rules = self.my_authors.rules();
+        let rules = self.my_authors.rules() + &self.my_jobs.rules(repository);
         let state = store.commit_sync_state(repository).await?;
         let reusable = state.filter(|(_, stored_rules)| *stored_rules == rules);
         if reusable.as_ref().is_some_and(|(oid, _)| *oid == head.oid) {
@@ -509,6 +518,7 @@ impl GitHubCollector {
                 repository: &repository,
                 viewer: &viewer,
                 my_authors: &self.my_authors,
+                my_jobs: &self.my_jobs,
             };
             commits.extend(
                 page.history

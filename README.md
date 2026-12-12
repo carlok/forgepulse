@@ -92,6 +92,8 @@ For a drop-in alternative base with the same layout, [Docker Hardened Images](ht
 
 **Whose commits count.** Yours (split into alone and with an AI assistant, when the commit names one as co-author), those made by coding agents under their own account, and those made by bots. An agent's or bot's commit is left out when another person is its co-author or opened its pull request. Other people's commits are never shown. If some of your commits carry a name that isn't linked to your GitHub account, list it with its repository in `FORGEPULSE_MY_AUTHORS`, for example `my-repo:Old Name,other-repo:Laptop`; the next sync re-reads the history with the new rule.
 
+A scheduled job that commits under your own account looks like you, and adds to your hours and streaks. List its repository and daily time window in `FORGEPULSE_MY_JOBS`, for example `my-blog@07:00-07:10 Europe/Rome`, and those commits count as a bot's. The window follows daylight saving and includes its last minute. Anything you commit there yourself in that window counts as the bot's too.
+
 **Estimated hours** come from commit times alone. Commits less than 2 hours apart form one session, even across repositories, and each session gets 30 minutes before its first commit. Bots are left out, because they run on schedules. Work that never became a commit is invisible.
 
 Only the default branch is read. Merge commits count as activity, but not towards lines. The first sync after upgrading reads the full history over GraphQL; later ones read only repositories with new commits. A read-only token for public repositories is enough.
