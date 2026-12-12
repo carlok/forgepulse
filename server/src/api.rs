@@ -23,7 +23,7 @@ use crate::{
         DashboardResponse, JsonlExportRow, RepositoryDetail, RepositorySummary, StarEvent, SyncRun,
     },
     stats,
-    store::{Store, statistics_for_chart},
+    store::{RepositoryScope, Store, statistics_for_chart},
 };
 
 #[derive(Clone)]
@@ -41,6 +41,16 @@ pub struct DashboardQuery {
     pub per_page: Option<usize>,
     pub ranking: Option<String>,
     pub include_archived: Option<bool>,
+    pub include_forks: Option<bool>,
+}
+
+impl DashboardQuery {
+    fn scope(&self) -> RepositoryScope {
+        RepositoryScope {
+            include_archived: self.include_archived.unwrap_or(true),
+            include_forks: self.include_forks.unwrap_or(true),
+        }
+    }
 }
 
 pub fn router(state: AppState, web_dir: Option<String>) -> Router {
@@ -87,10 +97,11 @@ async fn dashboard(
     State(state): State<AppState>,
     Query(query): Query<DashboardQuery>,
 ) -> Result<Json<DashboardResponse>, ApiError> {
+    let scope = query.scope();
     let search = query.q.unwrap_or_default();
     let mut all = state
         .store
-        .repository_summaries_scoped(&search, query.include_archived.unwrap_or(true))
+        .repository_summaries_scoped(&search, scope)
         .await?;
     let chart = state.store.clone_chart(&all).await?;
     let views_chart = state.store.views_chart(&all).await?;
@@ -164,10 +175,7 @@ async fn export_jsonl(
 ) -> Result<Response, ApiError> {
     let repositories = state
         .store
-        .repository_summaries_scoped(
-            query.q.as_deref().unwrap_or_default(),
-            query.include_archived.unwrap_or(true),
-        )
+        .repository_summaries_scoped(query.q.as_deref().unwrap_or_default(), query.scope())
         .await?;
     let store = state.store.clone();
     let lines = stream::iter(repositories).then(move |repository| {

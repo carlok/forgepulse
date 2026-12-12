@@ -93,3 +93,25 @@ test('the dashboard chart downloads its series as CSV', async ({ page }) => {
     'day,Total clones,Unique cloners,Views,Unique viewers\n2026-01-01,10,4,0,0\n2026-01-02,3,1,7,2\n'
   );
 });
+
+test('archived repositories and forks are skipped until their box is unticked', async ({ page }) => {
+  const requests: URL[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/v1/dashboard')) requests.push(new URL(request.url()));
+  });
+  await page.goto('/');
+  const archived = page.getByRole('checkbox', { name: 'Skip archived' });
+  const forks = page.getByRole('checkbox', { name: 'Skip forks' });
+  await expect(archived).toBeChecked();
+  await expect(forks).toBeChecked();
+  await expect.poll(() => requests.at(-1)?.searchParams.get('include_forks')).toBe('false');
+  expect(requests.at(-1)!.searchParams.get('include_archived')).toBe('false');
+
+  await forks.uncheck();
+  await expect.poll(() => requests.at(-1)?.searchParams.get('include_forks')).toBe(null);
+  expect(requests.at(-1)!.searchParams.get('include_archived')).toBe('false');
+
+  await page.reload();
+  await expect(forks).not.toBeChecked();
+  await expect(archived).toBeChecked();
+});

@@ -141,6 +141,13 @@ export async function triggerSync(): Promise<SyncResult> {
   return body as SyncResult;
 }
 
+/** Which repositories a request covers; anything not set to false is included. */
+export interface RepositoryScope { includeArchived?: boolean; includeForks?: boolean; }
+
+function scopeParams({ includeArchived = true, includeForks = true }: RepositoryScope): string {
+  return (includeArchived ? '' : '&include_archived=false') + (includeForks ? '' : '&include_forks=false');
+}
+
 export async function loadDashboard(
   query = '',
   page = 1,
@@ -148,12 +155,12 @@ export async function loadDashboard(
   ranking: 'human_attention' | 'clone_volume' = 'human_attention',
   sort: string | null = null,
   dir: 'asc' | 'desc' | null = null,
-  includeArchived = true
+  scope: RepositoryScope = {}
 ): Promise<Dashboard> {
   let url = `/api/v1/dashboard?q=${encodeURIComponent(query)}&page=${page}&per_page=${perPage}&ranking=${ranking}`;
   if (sort) url += `&sort=${encodeURIComponent(sort)}`;
   if (dir) url += `&dir=${dir}`;
-  if (!includeArchived) url += '&include_archived=false';
+  url += scopeParams(scope);
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Dashboard request failed: ${response.status}`);
   return response.json() as Promise<Dashboard>;
@@ -166,6 +173,6 @@ export async function loadRepository(name: string): Promise<RepositoryDetail> {
   return response.json() as Promise<RepositoryDetail>;
 }
 
-export function exportUrl(query = '', includeArchived = true): string {
-  return `/api/v1/export.jsonl?q=${encodeURIComponent(query)}${includeArchived ? '' : '&include_archived=false'}`;
+export function exportUrl(query = '', scope: RepositoryScope = {}): string {
+  return `/api/v1/export.jsonl?q=${encodeURIComponent(query)}${scopeParams(scope)}`;
 }

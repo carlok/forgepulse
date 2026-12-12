@@ -24,12 +24,14 @@ describe('dashboard API client', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/v1/dashboard?q=&page=1&per_page=25&ranking=clone_volume&sort=stars&dir=asc');
   });
 
-  it('asks the server to skip archived repositories only when told to', async () => {
+  it('asks the server to skip archived repositories and forks only when told to', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ items: [] }) });
     vi.stubGlobal('fetch', fetchMock);
-    await loadDashboard('', 1, 25, 'human_attention', null, null, false);
+    await loadDashboard('', 1, 25, 'human_attention', null, null, { includeArchived: false });
     expect(fetchMock).toHaveBeenCalledWith('/api/v1/dashboard?q=&page=1&per_page=25&ranking=human_attention&include_archived=false');
-    expect(exportUrl('x', false)).toBe('/api/v1/export.jsonl?q=x&include_archived=false');
+    expect(exportUrl('x', { includeArchived: false })).toBe('/api/v1/export.jsonl?q=x&include_archived=false');
+    expect(exportUrl('x', { includeForks: false })).toBe('/api/v1/export.jsonl?q=x&include_forks=false');
+    expect(exportUrl('x', { includeArchived: false, includeForks: false })).toBe('/api/v1/export.jsonl?q=x&include_archived=false&include_forks=false');
   });
 
   it('loads an encoded repository detail endpoint', async () => {

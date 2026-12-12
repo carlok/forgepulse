@@ -15,6 +15,23 @@ use crate::{
     stats,
 };
 
+/// Which repositories a summary covers. Ranks and shares are computed over this set alone.
+#[derive(Clone, Copy, Debug)]
+pub struct RepositoryScope {
+    pub include_archived: bool,
+    /// Repositories forked from another project, as flagged by GitHub.
+    pub include_forks: bool,
+}
+
+impl Default for RepositoryScope {
+    fn default() -> Self {
+        Self {
+            include_archived: true,
+            include_forks: true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
@@ -284,15 +301,16 @@ impl Store {
         &self,
         search: &str,
     ) -> anyhow::Result<Vec<RepositorySummary>> {
-        self.repository_summaries_scoped(search, true).await
+        self.repository_summaries_scoped(search, RepositoryScope::default())
+            .await
     }
 
-    /// Like [`Self::repository_summaries`], optionally leaving archived repositories out of the
-    /// set entirely, so ranks, shares and rank trends are computed without them.
+    /// Like [`Self::repository_summaries`], optionally leaving archived repositories and forks
+    /// out of the set entirely, so ranks, shares and rank trends are computed without them.
     pub async fn repository_summaries_scoped(
         &self,
         search: &str,
-        include_archived: bool,
+        scope: RepositoryScope,
     ) -> anyhow::Result<Vec<RepositorySummary>> {
         // The 1d/7d/30d windows count back from the newest day GitHub has actually reported,
         // not the wall clock — its traffic API lags a day or more, so a wall-clock window is
@@ -314,12 +332,13 @@ impl Store {
                  COALESCE(SUM(CASE WHEN d.metric='view' AND d.day BETWEEN date(a.day, '-29 day') AND a.day THEN d.count END), 0) AS views_30d,
                  COALESCE(SUM(CASE WHEN d.metric='view' AND d.day BETWEEN date(a.day, '-6 day') AND a.day THEN d.uniques END), 0) AS unique_views_7d
                FROM repositories r CROSS JOIN anchor a LEFT JOIN daily_traffic d ON d.repository_name=r.name
-               WHERE lower(r.name) LIKE lower(?) AND (? OR r.is_archived = 0)
+               WHERE lower(r.name) LIKE lower(?) AND (? OR r.is_archived = 0) AND (? OR r.is_fork = 0)
                GROUP BY r.name ORDER BY total_clones DESC, r.name ASC"#,
         )
         .bind(&reference_day)
         .bind(format!("%{}%", search.trim()))
-        .bind(include_archived)
+        .bind(scope.include_archived)
+        .bind(scope.include_forks)
         .fetch_all(&self.pool)
         .await?;
         let names = rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>();
@@ -382,7 +401,7 @@ impl Store {
             });
         }
         assign_human_attention_ranks(&mut summaries);
-        self.apply_rank_trends(&mut summaries, search, include_archived, &reference_day)
+        self.apply_rank_trends(&mut summaries, search, scope, &reference_day)
             .await?;
         Ok(summaries)
     }
@@ -811,7 +830,7 @@ impl Store {
     async fn clone_totals_one_day_before_latest(
         &self,
         search: &str,
-        include_archived: bool,
+        scope: RepositoryScope,
     ) -> anyhow::Result<BTreeMap<String, (i64, bool)>> {
         let rows: Vec<(String, i64, bool)> = sqlx::query_as(
             r#"WITH latest AS (
@@ -828,11 +847,12 @@ impl Store {
                  FROM repositories r
                  LEFT JOIN daily_traffic d ON d.repository_name=r.name
                  LEFT JOIN latest l ON l.repository_name=r.name
-                 WHERE lower(r.name) LIKE lower(?) AND (? OR r.is_archived = 0)
+                 WHERE lower(r.name) LIKE lower(?) AND (? OR r.is_archived = 0) AND (? OR r.is_fork = 0)
                  GROUP BY r.name"#,
         )
         .bind(format!("%{}%", search.trim()))
-        .bind(include_archived)
+        .bind(scope.include_archived)
+        .bind(scope.include_forks)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -848,7 +868,7 @@ impl Store {
     async fn attention_scores_as_of(
         &self,
         search: &str,
-        include_archived: bool,
+        scope: RepositoryScope,
         as_of: &str,
         views_as_of: &str,
     ) -> anyhow::Result<BTreeMap<String, Option<f64>>> {
@@ -856,13 +876,14 @@ impl Store {
             r#"SELECT r.name,
                  COALESCE(SUM(CASE WHEN d.metric='view' AND d.day<=? AND d.day>=date(?, '-6 day') THEN d.uniques END), 0) AS unique_views_7d
                FROM repositories r LEFT JOIN daily_traffic d ON d.repository_name=r.name
-               WHERE lower(r.name) LIKE lower(?) AND (? OR r.is_archived = 0)
+               WHERE lower(r.name) LIKE lower(?) AND (? OR r.is_archived = 0) AND (? OR r.is_fork = 0)
                GROUP BY r.name"#,
         )
         .bind(views_as_of)
         .bind(views_as_of)
         .bind(format!("%{}%", search.trim()))
-        .bind(include_archived)
+        .bind(scope.include_archived)
+        .bind(scope.include_forks)
         .fetch_all(&self.pool)
         .await?;
         let mut scores = BTreeMap::new();
@@ -883,7 +904,7 @@ impl Store {
         &self,
         summaries: &mut [RepositorySummary],
         search: &str,
-        include_archived: bool,
+        scope: RepositoryScope,
         reference_day: &str,
     ) -> anyhow::Result<()> {
         let calendar_yesterday = (Utc::now().date_naive() - Duration::days(1)).to_string();
@@ -892,7 +913,7 @@ impl Store {
             - Duration::days(1))
         .to_string();
         let clone_baseline = self
-            .clone_totals_one_day_before_latest(search, include_archived)
+            .clone_totals_one_day_before_latest(search, scope)
             .await?;
         let yesterday_clone_ranks = dense_rank_by_total(
             clone_baseline
@@ -901,12 +922,7 @@ impl Store {
                 .collect(),
         );
         let yesterday_attention_scores = self
-            .attention_scores_as_of(
-                search,
-                include_archived,
-                &calendar_yesterday,
-                &views_baseline_day,
-            )
+            .attention_scores_as_of(search, scope, &calendar_yesterday, &views_baseline_day)
             .await?;
         let yesterday_attention_ranks = dense_rank_by_score(yesterday_attention_scores.clone());
 
@@ -1901,20 +1917,86 @@ mod tests {
         }
 
         let all = store
-            .repository_summaries_scoped("", true)
+            .repository_summaries_scoped("", RepositoryScope::default())
             .await
             .expect("all");
         assert_eq!(all.len(), 2);
         assert_eq!(summary_for(&all, "carlok/live").clone_rank, 2);
 
         let active = store
-            .repository_summaries_scoped("", false)
+            .repository_summaries_scoped(
+                "",
+                RepositoryScope {
+                    include_archived: false,
+                    ..RepositoryScope::default()
+                },
+            )
             .await
             .expect("active");
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].repository.name, "carlok/live");
         assert_eq!(active[0].clone_rank, 1);
         assert_eq!(active[0].clone_share_percent, 100.0);
+    }
+
+    #[tokio::test]
+    async fn skipping_forks_drops_them_and_ranks_the_rest() {
+        let (_dir, store) = store_in_tempdir().await;
+        for (name, fork, archived, clones) in [
+            ("carlok/upstream-copy", true, false, 50),
+            ("carlok/old", false, true, 20),
+            ("carlok/own", false, false, 5),
+        ] {
+            store
+                .upsert_repository(&Repository {
+                    name: name.into(),
+                    description: String::new(),
+                    stars: 0,
+                    forks: 0,
+                    watchers: 0,
+                    issues: 0,
+                    pull_requests: 0,
+                    is_fork: fork,
+                    is_archived: archived,
+                    created_at: days_ago(400),
+                    updated_at: days_ago(0),
+                })
+                .await
+                .expect("repository");
+            store
+                .upsert_daily_traffic(name, &days_ago(1), "clone", clones, 1)
+                .await
+                .expect("clones");
+        }
+
+        let without_forks = store
+            .repository_summaries_scoped(
+                "",
+                RepositoryScope {
+                    include_forks: false,
+                    ..RepositoryScope::default()
+                },
+            )
+            .await
+            .expect("without forks");
+        assert_eq!(without_forks.len(), 2);
+        assert_eq!(summary_for(&without_forks, "carlok/old").clone_rank, 1);
+        assert_eq!(summary_for(&without_forks, "carlok/own").clone_rank, 2);
+
+        let own_active = store
+            .repository_summaries_scoped(
+                "",
+                RepositoryScope {
+                    include_archived: false,
+                    include_forks: false,
+                },
+            )
+            .await
+            .expect("own active");
+        assert_eq!(own_active.len(), 1);
+        assert_eq!(own_active[0].repository.name, "carlok/own");
+        assert_eq!(own_active[0].clone_rank, 1);
+        assert_eq!(own_active[0].clone_share_percent, 100.0);
     }
 
     #[test]
