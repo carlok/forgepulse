@@ -8,9 +8,11 @@ use sqlx::{
 };
 
 use crate::{
+    commits::Commit,
     models::{
-        CloneChartPoint, DayPoint, Diagnosis, HumanAttention, HumanAttentionComponents, PathPoint,
-        RankTrend, ReferrerPoint, Repository, RepositorySummary, StarEvent, StarPoint, SyncRun,
+        ActivityRepository, CloneChartPoint, DayPoint, Diagnosis, HumanAttention,
+        HumanAttentionComponents, PathPoint, RankTrend, ReferrerPoint, Repository,
+        RepositorySummary, StarEvent, StarPoint, SyncRun,
     },
     stats,
 };
@@ -254,6 +256,163 @@ impl Store {
         )
         .bind(repository_name).bind(day).bind(completed_jobs).execute(&self.pool).await?;
         Ok(())
+    }
+
+    pub async fn has_actions_checkout_estimate(
+        &self,
+        repository_name: &str,
+        day: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM actions_checkout_snapshots WHERE repository_name=? AND captured_on=?)",
+        )
+        .bind(repository_name)
+        .bind(day)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Marks exactly `names` as publicly listed, after a complete listing.
+    pub async fn set_public_repositories(&self, names: &[String]) -> anyhow::Result<()> {
+        sqlx::query("UPDATE repositories SET is_public = name IN (SELECT value FROM json_each(?))")
+            .bind(serde_json::to_string(names)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The head commit and authorship rules of the last complete commit sync.
+    pub async fn commit_sync_state(
+        &self,
+        repository_name: &str,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        Ok(
+            sqlx::query_as("SELECT head_oid, rules FROM commit_sync_state WHERE repository_name=?")
+                .bind(repository_name)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn latest_committed_at(
+        &self,
+        repository_name: &str,
+    ) -> anyhow::Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT MAX(committed_at) FROM commits WHERE repository_name=?")
+                .bind(repository_name)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Adds `commits`, first dropping what was stored when `replace` is set. The new head is
+    /// recorded, and anything kept, only if that leaves exactly `expected_total` rows; `false`
+    /// means history was rewritten or an older branch merged, and a full reload is needed.
+    pub async fn store_commits(
+        &self,
+        repository_name: &str,
+        commits: &[Commit],
+        replace: bool,
+        head_oid: &str,
+        rules: &str,
+        expected_total: i64,
+    ) -> anyhow::Result<bool> {
+        let mut transaction = self.pool.begin().await?;
+        if replace {
+            sqlx::query("DELETE FROM commits WHERE repository_name=?")
+                .bind(repository_name)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        for commit in commits {
+            sqlx::query(
+                r#"INSERT INTO commits (repository_name, oid, authored_at, committed_at, additions, deletions,
+                     changed_files, is_merge, headline, author_login, actor, ai_assistant)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(repository_name, oid) DO NOTHING"#,
+            )
+            .bind(repository_name)
+            .bind(&commit.oid)
+            .bind(&commit.authored_at)
+            .bind(&commit.committed_at)
+            .bind(commit.additions)
+            .bind(commit.deletions)
+            .bind(commit.changed_files)
+            .bind(commit.is_merge)
+            .bind(&commit.headline)
+            .bind(&commit.author_login)
+            .bind(commit.actor.as_str())
+            .bind(&commit.ai_assistant)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM commits WHERE repository_name=?")
+            .bind(repository_name)
+            .fetch_one(&mut *transaction)
+            .await?;
+        if total != expected_total {
+            return Ok(false);
+        }
+        sqlx::query(
+            r#"INSERT INTO commit_sync_state (repository_name, head_oid, rules) VALUES (?, ?, ?)
+               ON CONFLICT(repository_name) DO UPDATE SET head_oid=excluded.head_oid, rules=excluded.rules"#,
+        )
+        .bind(repository_name)
+        .bind(head_oid)
+        .bind(rules)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Public, non-archived, non-fork repositories with the commits made by or for the owner,
+    /// oldest first. `only` narrows it to one repository.
+    pub async fn activity(&self, only: Option<&str>) -> anyhow::Result<Vec<ActivityRepository>> {
+        let repositories: Vec<(String, String, i64, String)> = sqlx::query_as(
+            r#"SELECT name, description, stars, created_at FROM repositories
+               WHERE is_public = 1 AND is_archived = 0 AND is_fork = 0 AND (?1 IS NULL OR name = ?1)
+               ORDER BY name"#,
+        )
+        .bind(only)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut activity = Vec::with_capacity(repositories.len());
+        for (name, description, stars, created_at) in repositories {
+            let commits = sqlx::query_as(
+                r#"SELECT oid, authored_at, additions, deletions, changed_files, is_merge, headline, actor, ai_assistant
+                   FROM commits WHERE repository_name=? AND actor <> 'other' ORDER BY authored_at, oid"#,
+            )
+            .bind(&name)
+            .fetch_all(&self.pool)
+            .await?;
+            // A release and the annotated tag behind it share a name; keep one mark per name.
+            let releases = sqlx::query_as(
+                "SELECT name, MIN(occurred_on) AS day FROM release_events WHERE repository_name=? GROUP BY name ORDER BY day",
+            )
+            .bind(&name)
+            .fetch_all(&self.pool)
+            .await?;
+            let traffic = sqlx::query_as(
+                r#"SELECT day, SUM(CASE WHEN metric='view' THEN count ELSE 0 END) AS views,
+                     SUM(CASE WHEN metric='clone' THEN count ELSE 0 END) AS clones
+                   FROM daily_traffic WHERE repository_name=? GROUP BY day ORDER BY day"#,
+            )
+            .bind(&name)
+            .fetch_all(&self.pool)
+            .await?;
+            activity.push(ActivityRepository {
+                name,
+                description,
+                stars,
+                created_at,
+                commits,
+                releases,
+                traffic,
+            });
+        }
+        Ok(activity)
     }
 
     pub async fn start_sync_run(&self) -> anyhow::Result<i64> {
@@ -1937,6 +2096,67 @@ mod tests {
         assert_eq!(active[0].repository.name, "carlok/live");
         assert_eq!(active[0].clone_rank, 1);
         assert_eq!(active[0].clone_share_percent, 100.0);
+    }
+
+    #[tokio::test]
+    async fn activity_covers_only_public_active_repositories_that_are_not_forks() {
+        let (_dir, store) = store_in_tempdir().await;
+        for (name, fork, archived) in [
+            ("carlok/own", false, false),
+            ("carlok/copy", true, false),
+            ("carlok/old", false, true),
+            ("carlok/gone", false, false),
+        ] {
+            store
+                .upsert_repository(&Repository {
+                    name: name.into(),
+                    description: String::new(),
+                    stars: 0,
+                    forks: 0,
+                    watchers: 0,
+                    issues: 0,
+                    pull_requests: 0,
+                    is_fork: fork,
+                    is_archived: archived,
+                    created_at: days_ago(400),
+                    updated_at: days_ago(0),
+                })
+                .await
+                .expect("repository");
+        }
+        // "gone" was deleted or made private, so GitHub no longer lists it.
+        store
+            .set_public_repositories(&[
+                "carlok/own".into(),
+                "carlok/copy".into(),
+                "carlok/old".into(),
+            ])
+            .await
+            .expect("public");
+
+        let names = |activity: Vec<ActivityRepository>| {
+            activity
+                .into_iter()
+                .map(|repository| repository.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(store.activity(None).await.expect("all")),
+            ["carlok/own"]
+        );
+        assert_eq!(
+            names(store.activity(Some("carlok/own")).await.expect("one")),
+            ["carlok/own"]
+        );
+        for hidden in ["carlok/copy", "carlok/old", "carlok/gone"] {
+            assert!(
+                store
+                    .activity(Some(hidden))
+                    .await
+                    .expect("hidden")
+                    .is_empty()
+            );
+        }
     }
 
     #[tokio::test]

@@ -158,6 +158,51 @@ pub struct RepositoryDetail {
     pub forks: Vec<StarPoint>,
 }
 
+/// Everything the Activity pages draw. Commits are listed one by one, without aggregation,
+/// because hours and days only make sense in the reader's own time zone.
+#[derive(Clone, Debug, Serialize)]
+pub struct ActivityResponse {
+    pub repositories: Vec<ActivityRepository>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ActivityRepository {
+    pub name: String,
+    pub description: String,
+    pub stars: i64,
+    pub created_at: String,
+    pub commits: Vec<ActivityCommit>,
+    pub releases: Vec<ReleasePoint>,
+    pub traffic: Vec<TrafficDay>,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct ActivityCommit {
+    pub oid: String,
+    pub authored_at: String,
+    pub additions: i64,
+    pub deletions: i64,
+    pub changed_files: i64,
+    pub is_merge: bool,
+    pub headline: String,
+    /// `me`, `agent` or `bot`; other people's commits are never returned.
+    pub actor: String,
+    pub ai_assistant: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct ReleasePoint {
+    pub name: String,
+    pub day: String,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct TrafficDay {
+    pub day: String,
+    pub views: i64,
+    pub clones: i64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct JsonlExportRow {
     pub repository: RepositorySummary,

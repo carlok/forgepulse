@@ -20,7 +20,8 @@ use tower_http::{
 use crate::{
     github::GitHubCollector,
     models::{
-        DashboardResponse, JsonlExportRow, RepositoryDetail, RepositorySummary, StarEvent, SyncRun,
+        ActivityResponse, DashboardResponse, JsonlExportRow, RepositoryDetail, RepositorySummary,
+        StarEvent, SyncRun,
     },
     stats,
     store::{RepositoryScope, Store, statistics_for_chart},
@@ -62,6 +63,7 @@ pub fn router(state: AppState, web_dir: Option<String>) -> Router {
             "/api/v1/repositories/{owner}/{repository}",
             get(repository_detail),
         )
+        .route("/api/v1/activity", get(activity))
         .route("/api/v1/export.jsonl", get(export_jsonl))
         .route("/api/v1/sync", post(sync_now))
         .route("/api/v1/sync-runs", get(sync_runs))
@@ -167,6 +169,22 @@ async fn repository_detail(
         stars: state.store.stars(&name).await?,
         forks: state.store.forks(&name).await?,
     }))
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    repository: Option<String>,
+}
+
+async fn activity(
+    State(state): State<AppState>,
+    Query(query): Query<ActivityQuery>,
+) -> Result<Json<ActivityResponse>, ApiError> {
+    let repositories = state.store.activity(query.repository.as_deref()).await?;
+    if query.repository.is_some() && repositories.is_empty() {
+        return Err(ApiError::not_found());
+    }
+    Ok(Json(ActivityResponse { repositories }))
 }
 
 async fn export_jsonl(

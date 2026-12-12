@@ -12,7 +12,11 @@ use futures_util::{StreamExt, stream};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
-use crate::{models::Repository, store::Store};
+use crate::{
+    commits::{Classifier, Commit, HEAD_QUERY, HISTORY_QUERY, HeadData, HistoryData, MyAuthors},
+    models::Repository,
+    store::Store,
+};
 
 const GITHUB_API: &str = "https://api.github.com";
 
@@ -22,6 +26,7 @@ pub struct GitHubCollector {
     token: String,
     filter: String,
     base_url: String,
+    my_authors: MyAuthors,
     syncing: Arc<AtomicBool>,
 }
 
@@ -173,8 +178,15 @@ impl GitHubCollector {
             token,
             filter,
             base_url: base_url.trim_end_matches('/').to_string(),
+            my_authors: MyAuthors::default(),
             syncing: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Commit-author names that are the owner but not linked to an account.
+    pub fn with_my_authors(mut self, my_authors: MyAuthors) -> Self {
+        self.my_authors = my_authors;
+        self
     }
 
     // The hourly scheduled sync and on-demand "Sync now" requests share this collector, so
@@ -205,12 +217,15 @@ impl GitHubCollector {
     }
 
     async fn sync_inner(&self, store: &Store) -> anyhow::Result<usize> {
-        let repositories: Vec<GitHubRepository> = self
-            .get("/user/repos?visibility=public&per_page=100")
-            .await?;
-        let repositories = repositories
+        let repositories = self
+            .public_repositories()
+            .await?
             .into_iter()
             .filter(|repository| self.includes(repository))
+            .collect::<Vec<_>>();
+        let names = repositories
+            .iter()
+            .map(|repository| repository.full_name.clone())
             .collect::<Vec<_>>();
         let mut collection = stream::iter(
             repositories
@@ -223,7 +238,27 @@ impl GitHubCollector {
             result?;
             synced += 1;
         }
+        store.set_public_repositories(&names).await?;
         Ok(synced)
+    }
+
+    /// Every public repository the token can see, across all pages. Stopping at the first page
+    /// silently froze the traffic of every repository past the hundredth.
+    async fn public_repositories(&self) -> anyhow::Result<Vec<GitHubRepository>> {
+        let mut all = Vec::new();
+        for page in 1.. {
+            let batch: Vec<GitHubRepository> = self
+                .get(&format!(
+                    "/user/repos?visibility=public&per_page=100&page={page}"
+                ))
+                .await?;
+            let full_page = batch.len() == 100;
+            all.extend(batch);
+            if !full_page {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     async fn sync_repository(
@@ -381,12 +416,157 @@ impl GitHubCollector {
                 }
             }
         }
-        if let Ok(estimate) = self.checkout_job_estimate(&source.full_name).await {
+        // Costs up to one request per workflow run, and covers a 30-day window that barely moves
+        // between hourly syncs, so once a day is enough.
+        if !store
+            .has_actions_checkout_estimate(&source.full_name, &today)
+            .await?
+            && let Ok(estimate) = self.checkout_job_estimate(&source.full_name).await
+        {
             store
                 .upsert_actions_checkout_estimate(&source.full_name, &today, estimate)
                 .await?;
         }
+        // Traffic expires after 14 days and commits never do, so a commit problem must not cost
+        // a traffic sync; the next run picks it up.
+        if !source.fork
+            && !source.archived
+            && let Err(error) = self.sync_commits(store, &source.full_name).await
+        {
+            tracing::warn!(repository = %source.full_name, %error, "commit sync failed");
+        }
         Ok(())
+    }
+
+    /// Brings the stored commit history up to the default branch's current head.
+    async fn sync_commits(&self, store: &Store, repository: &str) -> anyhow::Result<()> {
+        let (owner, name) = repository
+            .split_once('/')
+            .context("repository without an owner")?;
+        let head: HeadData = self
+            .graphql(
+                HEAD_QUERY,
+                serde_json::json!({ "owner": owner, "name": name }),
+            )
+            .await?;
+        let Some(head) = head.repository.and_then(|node| node.into_head()) else {
+            return Ok(());
+        };
+        let rules = self.my_authors.rules();
+        let state = store.commit_sync_state(repository).await?;
+        let reusable = state.filter(|(_, stored_rules)| *stored_rules == rules);
+        if reusable.as_ref().is_some_and(|(oid, _)| *oid == head.oid) {
+            return Ok(());
+        }
+        let total = head.history.total_count;
+        // A merged branch brings commits older than the newest one stored, so look back two
+        // weeks; whatever that still misses shows up as a count mismatch and reloads it all.
+        if reusable.is_some()
+            && let Some(latest) = store.latest_committed_at(repository).await?
+        {
+            let since = chrono::DateTime::parse_from_rfc3339(&latest)? - ChronoDuration::days(14);
+            let recent = self
+                .commits_since(owner, name, Some(since.to_rfc3339()))
+                .await?;
+            if store
+                .store_commits(repository, &recent, false, &head.oid, &rules, total)
+                .await?
+            {
+                return Ok(());
+            }
+        }
+        let all = self.commits_since(owner, name, None).await?;
+        if !store
+            .store_commits(repository, &all, true, &head.oid, &rules, total)
+            .await?
+        {
+            anyhow::bail!("{} commits read, {total} expected", all.len());
+        }
+        Ok(())
+    }
+
+    async fn commits_since(
+        &self,
+        owner: &str,
+        name: &str,
+        since: Option<String>,
+    ) -> anyhow::Result<Vec<Commit>> {
+        let repository = format!("{owner}/{name}");
+        let mut commits = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let data: HistoryData = self
+                .graphql(
+                    HISTORY_QUERY,
+                    serde_json::json!({ "owner": owner, "name": name, "since": since, "after": after }),
+                )
+                .await?;
+            let viewer = data.viewer.login;
+            let Some(page) = data.repository.and_then(|node| node.into_head()) else {
+                break;
+            };
+            let classifier = Classifier {
+                repository: &repository,
+                viewer: &viewer,
+                my_authors: &self.my_authors,
+            };
+            commits.extend(
+                page.history
+                    .nodes
+                    .into_iter()
+                    .map(|node| classifier.commit(node)),
+            );
+            if !page.history.page_info.has_next_page {
+                break;
+            }
+            after = page.history.page_info.end_cursor;
+        }
+        Ok(commits)
+    }
+
+    async fn graphql<T: serde::de::DeserializeOwned>(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> anyhow::Result<T> {
+        #[derive(Deserialize)]
+        struct Envelope<T> {
+            data: Option<T>,
+            #[serde(default)]
+            errors: Vec<serde_json::Value>,
+        }
+        let url = format!("{}/graphql", self.base_url);
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        for attempt in 0..3 {
+            let response = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.token)
+                .json(&body)
+                .send()
+                .await?;
+            // Line counts are computed on demand, and a slow page comes back as a 502.
+            let status = response.status();
+            let retryable = status.is_server_error()
+                || status == StatusCode::FORBIDDEN
+                || status == StatusCode::TOO_MANY_REQUESTS;
+            if retryable && attempt < 2 {
+                tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                continue;
+            }
+            let envelope: Envelope<T> = response
+                .error_for_status()?
+                .json()
+                .await
+                .context("decode GitHub GraphQL response")?;
+            if let Some(error) = envelope.errors.first() {
+                anyhow::bail!("GitHub GraphQL error: {error}");
+            }
+            return envelope
+                .data
+                .context("GitHub GraphQL response without data");
+        }
+        unreachable!("retry loop returns on its final attempt")
     }
 
     async fn checkout_job_estimate(&self, repository: &str) -> anyhow::Result<i64> {
@@ -657,6 +837,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repositories_are_listed_across_every_page() {
+        async fn paged(uri: Uri) -> Response {
+            let query = uri.query().unwrap_or_default().to_string();
+            let (from, to) = if query.ends_with("&page=1") {
+                (0, 100)
+            } else if query.ends_with("&page=2") {
+                (100, 133)
+            } else {
+                return HttpStatusCode::NOT_FOUND.into_response();
+            };
+            let page = (from..to)
+                .map(|index| {
+                    serde_json::json!({
+                        "full_name": format!("carlok/repo-{index}"), "description": null,
+                        "stargazers_count": 0, "forks_count": 0, "fork": false, "archived": false
+                    })
+                })
+                .collect::<Vec<_>>();
+            Json(page).into_response()
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(get(paged)))
+                .await
+                .expect("serve");
+        });
+        let collector = GitHubCollector::with_base_url("token".into(), "carlok/*".into(), &url)
+            .expect("client");
+        let repositories = collector.public_repositories().await.expect("repositories");
+        assert_eq!(repositories.len(), 133);
+        assert_eq!(repositories[132].full_name, "carlok/repo-132");
+    }
+
+    #[tokio::test]
     async fn sync_records_a_failed_run_when_the_api_is_unreachable() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let database = format!("sqlite:{}", directory.path().join("traffic.db").display());
@@ -694,5 +911,172 @@ mod tests {
 
         // The guard releases once the first sync finishes, so a later call works normally.
         assert!(collector.sync(&store).await.is_ok());
+    }
+
+    /// `(oid, committed date, author login)`.
+    type MockCommit = (&'static str, &'static str, &'static str);
+
+    /// A GraphQL endpoint serving a history that tests can rewrite, counting history reads.
+    #[derive(Clone, Default)]
+    struct MockHistory {
+        /// Newest first.
+        commits: Arc<std::sync::Mutex<Vec<MockCommit>>>,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl MockHistory {
+        fn set(&self, commits: &[MockCommit]) {
+            *self.commits.lock().expect("commits") = commits.to_vec();
+        }
+
+        fn take_reads(&self) -> usize {
+            self.reads.swap(0, Ordering::SeqCst)
+        }
+
+        async fn serve(&self) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            let history = self.clone();
+            let graphql = move |Json(request): Json<serde_json::Value>| async move {
+                let commits = history.commits.lock().expect("commits").clone();
+                let target = if request["query"].as_str().expect("query").contains("viewer") {
+                    history.reads.fetch_add(1, Ordering::SeqCst);
+                    let since = request["variables"]["since"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let all = commits
+                        .iter()
+                        .filter(|(_, date, _)| *date >= since.as_str())
+                        .collect::<Vec<_>>();
+                    // Two commits per page, with the cursor as an offset.
+                    let from: usize = request["variables"]["after"]
+                        .as_str()
+                        .map_or(0, |cursor| cursor.parse().expect("cursor"));
+                    let to = (from + 2).min(all.len());
+                    let nodes = all[from..to]
+                        .iter()
+                        .map(|(oid, date, login)| {
+                            let author =
+                                serde_json::json!({ "name": login, "user": { "login": login } });
+                            serde_json::json!({
+                                "oid": oid, "authoredDate": date, "committedDate": date,
+                                "additions": 10, "deletions": 4, "changedFilesIfAvailable": 1,
+                                "messageHeadline": oid, "parents": { "totalCount": 1 },
+                                "author": author, "authors": { "nodes": [author] },
+                                "associatedPullRequests": { "nodes": [] }
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    serde_json::json!({ "history": {
+                        "pageInfo": { "hasNextPage": to < all.len(), "endCursor": to.to_string() },
+                        "nodes": nodes
+                    } })
+                } else {
+                    serde_json::json!({ "oid": commits[0].0, "history": { "totalCount": commits.len() } })
+                };
+                Json(serde_json::json!({ "data": {
+                    "viewer": { "login": "carlok" },
+                    "repository": { "defaultBranchRef": { "target": target } }
+                } }))
+            };
+            let router = Router::new()
+                .route("/graphql", axum::routing::post(graphql))
+                .fallback(get(mock_github));
+            tokio::spawn(async move { axum::serve(listener, router).await.expect("serve") });
+            format!("http://{address}")
+        }
+    }
+
+    async fn stored_oids(store: &Store) -> Vec<String> {
+        let mut activity = store
+            .activity(Some("carlok/alpha"))
+            .await
+            .expect("activity");
+        activity
+            .pop()
+            .expect("repository")
+            .commits
+            .into_iter()
+            .map(|commit| commit.oid)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn commits_load_fully_once_then_incrementally_and_survive_a_rewrite() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let database = format!("sqlite:{}", directory.path().join("traffic.db").display());
+        let store = Store::connect(&database).await.expect("store");
+        let history = MockHistory::default();
+        history.set(&[
+            ("c", "2026-12-03T00:00:00Z", "carlok"),
+            ("b", "2026-10-02T00:00:00Z", "stranger"),
+            ("a", "2026-10-01T00:00:00Z", "dependabot[bot]"),
+        ]);
+        let collector = GitHubCollector::with_base_url(
+            "token".into(),
+            "carlok/*".into(),
+            &history.serve().await,
+        )
+        .expect("collector");
+
+        collector.sync(&store).await.expect("first sync");
+        assert_eq!(
+            stored_oids(&store).await,
+            ["a", "c"],
+            "the stranger is left out"
+        );
+        assert_eq!(history.take_reads(), 2, "both pages");
+
+        collector.sync(&store).await.expect("unchanged");
+        assert_eq!(
+            history.take_reads(),
+            0,
+            "an unchanged head reads no history"
+        );
+
+        history.set(&[
+            ("d", "2026-12-04T00:00:00Z", "carlok"),
+            ("c", "2026-12-03T00:00:00Z", "carlok"),
+            ("b", "2026-10-02T00:00:00Z", "stranger"),
+            ("a", "2026-10-01T00:00:00Z", "dependabot[bot]"),
+        ]);
+        collector.sync(&store).await.expect("new commit");
+        assert_eq!(stored_oids(&store).await, ["a", "c", "d"]);
+        assert_eq!(history.take_reads(), 1, "only the recent window");
+
+        // Force-pushed: "c" and "d" became "e".
+        history.set(&[
+            ("e", "2026-12-05T00:00:00Z", "carlok"),
+            ("b", "2026-10-02T00:00:00Z", "stranger"),
+            ("a", "2026-10-01T00:00:00Z", "dependabot[bot]"),
+        ]);
+        collector.sync(&store).await.expect("rewritten history");
+        assert_eq!(stored_oids(&store).await, ["a", "e"]);
+    }
+
+    #[tokio::test]
+    async fn a_failing_commit_sync_leaves_the_traffic_sync_successful() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let database = format!("sqlite:{}", directory.path().join("traffic.db").display());
+        let store = Store::connect(&database).await.expect("store");
+        // This mock has no /graphql route.
+        let collector = GitHubCollector::with_base_url(
+            "token".into(),
+            "carlok/*".into(),
+            &mock_server_url().await,
+        )
+        .expect("collector");
+        assert_eq!(collector.sync(&store).await.expect("sync"), 1);
+        assert!(stored_oids(&store).await.is_empty());
+        assert!(
+            store
+                .commit_sync_state("carlok/alpha")
+                .await
+                .expect("state")
+                .is_none()
+        );
     }
 }

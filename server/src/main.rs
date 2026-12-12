@@ -3,6 +3,7 @@ use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::Context;
 use forgepulse_server::{
     api::{AppState, router},
+    commits::MyAuthors,
     github::GitHubCollector,
     store::Store,
 };
@@ -33,6 +34,11 @@ async fn main() -> anyhow::Result<()> {
                 token,
                 env::var("FORGEPULSE_FILTER").unwrap_or_else(|_| "carlok/*".to_string()),
             )
+            .map(|collector| {
+                collector.with_my_authors(MyAuthors::parse(
+                    &env::var("FORGEPULSE_MY_AUTHORS").unwrap_or_default(),
+                ))
+            })
         })
         .transpose()?;
     let state = AppState {
