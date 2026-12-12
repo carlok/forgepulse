@@ -13,10 +13,11 @@
     wide?: boolean;
     /** Shown instead of the chart when the current filters leave nothing to draw. */
     empty?: boolean;
+    emptyText?: string;
     onselect?: (event: ECElementEvent) => void;
     controls?: Snippet;
   }
-  let { title, subtitle, option, height, wide = false, empty = false, onselect, controls }: Props = $props();
+  let { title, subtitle, option, height, wide = false, empty = false, emptyText = 'Nothing to show for these filters.', onselect, controls }: Props = $props();
 
   let chart = $state<Chart>();
   const filename = $derived(`forgepulse-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`);
@@ -30,6 +31,6 @@
       {#if !empty}<button type="button" class="button chart-csv" title="Save this chart as an image" aria-label={`Save ${title} as PNG`} onclick={() => downloadFile(chart?.png() ?? '', filename)}><ImageDown size={14} />PNG</button>{/if}
     </div>
   </div>
-  {#if empty}<p class="activity-empty">Nothing to show for these filters.</p>
+  {#if empty}<p class="activity-empty">{emptyText}</p>
   {:else}<div class="activity-chart"><Chart bind:this={chart} {option} {height} {onselect} label={`${title}. ${subtitle}`} /></div>{/if}
 </section>

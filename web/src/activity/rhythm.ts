@@ -1,12 +1,13 @@
 /** When work happens: density over time, and over the day and week. */
 import type { CustomSeriesRenderItemAPI, EChartsCoreOption } from 'echarts';
 import {
-  bucketed, dayKey, dayStart, DAY, DAY_OPENS, density, groupBy, hourDensity, isWork, quantileSteps, sessionLengths, sum,
-  weekHours, workWeekday, type Bucket, type Commit, type Repo, type WorkSlice
+  bucketed, dayKey, dayStart, DAY, DAY_OPENS, density, groupBy, hourDensity, hourOfDay, isWork, metricValue, quantileSteps, sessionLengths, sum, symlog,
+  weekHours, workWeekday, type Bucket, type Commit, type Repo, type Who, type WorkSlice
 } from '../lib/activity';
+import { WHO } from '../lib/activityView';
 import {
-  AXIS, BASE, bucketShort, bucketTitle, CLONES, clock, COMMITS, compact, dot, escape, formatDay, formatHours, GROUPS, HOURS,
-  LEGEND, PALETTE, plural, RAMP, shortName, SURFACE, TEXT_MUTED, TOOLTIP, VIEWS, WEEKDAYS, whole
+  AXIS, BASE, bucketShort, bucketTitle, CLONES, clock, COMMITS, compact, dot, escape, formatDay, formatHours, formatTime, GROUPS, HOURS,
+  LEGEND, minus, PALETTE, plural, RAMP, shortName, SURFACE, TEXT_MUTED, TOOLTIP, VIEWS, WEEKDAYS, whole
 } from './style';
 
 /** Wide enough to turn single commits into a shape, narrow enough to keep a busy week visible. */
@@ -147,6 +148,35 @@ export function dayCurveOption(commits: Commit[]): EChartsCoreOption {
     series: curves.map(({ name, color, type, own }) => ({
       type: 'line', name, color, showSymbol: false, lineStyle: { width: 2, type }, areaStyle: { opacity: type === 'solid' ? 0.15 : 0 },
       data: hourDensity(own.map((commit) => commit.time))
+    }))
+  };
+}
+
+/** The commits behind each series of the constellation, in drawing order. */
+export function starGroups(commits: Commit[]): [Who, Commit[]][] {
+  const groups = groupBy(commits, (commit) => commit.who);
+  return WHO.filter((who) => groups.has(who)).map((who) => [who, groups.get(who)!]);
+}
+
+/** Every commit as a star: when in the year across, when in the day down, brighter where they pile up. */
+export function constellationOption(commits: Commit[], from: number, now: number): EChartsCoreOption {
+  const stars = starGroups(commits);
+  return {
+    ...BASE, legend: LEGEND,
+    tooltip: {
+      ...TOOLTIP,
+      formatter: ({ seriesIndex, dataIndex, color }: { seriesIndex: number; dataIndex: number; color: string }) => {
+        const commit = stars[seriesIndex][1][dataIndex];
+        return `<b>${escape(shortName(commit.repo))}</b><br>${formatDay(commit.time)}, ${formatTime(commit.time)}<br>${dot(color)}${GROUPS[commit.who].name}, +${whole(commit.added)} ${minus(commit.removed)}<br><span style="color:${TEXT_MUTED}">${escape(commit.headline)}</span>`;
+      }
+    },
+    grid: { left: 52, right: 16, top: 40, bottom: 28 },
+    xAxis: { ...AXIS, type: 'time', min: from, max: now, splitLine: { show: false }, axisLabel: { ...AXIS.axisLabel, hideOverlap: true } },
+    yAxis: { ...AXIS, type: 'value', inverse: true, min: DAY_OPENS, max: DAY_OPENS + 24, interval: 4, axisLabel: { ...AXIS.axisLabel, formatter: clock } },
+    series: stars.map(([who, own]) => ({
+      type: 'scatter', name: GROUPS[who].name, color: GROUPS[who].color, itemStyle: { opacity: 0.55 }, emphasis: { itemStyle: { opacity: 1, borderColor: '#f4f8fb', borderWidth: 1 } },
+      data: own.map((commit) => [commit.time, hourOfDay(commit.time), metricValue(commit, 'churn')]),
+      symbolSize: ([, , lines]: number[]) => 3 + 2 * symlog(lines)
     }))
   };
 }

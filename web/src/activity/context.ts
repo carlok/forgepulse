@@ -10,6 +10,7 @@ export interface ActivityContext {
   slices: WorkSlice[];
   /** Whole history, for running totals and repository age. */
   allCommits: Commit[];
+  /** Whole-history figures of the repositories with a commit in range. */
   stats: RepoStats[];
   /** The repositories with a colour of their own, whatever the filters. */
   colors: Map<string, string>;

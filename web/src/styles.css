@@ -276,3 +276,31 @@ h3 { margin: 0; font-family: var(--font-display); font-size: .95rem; letter-spac
 .status-dormant { color: var(--text-muted); }
 .show-all { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--text-muted); font-size: .78rem; cursor: pointer; }
 .show-all input { accent-color: var(--accent); }
+
+/* Small grey text on the panels needs more contrast than the muted token gives. */
+.activity-panel .panel-title span, .activity-notes li span, .activity-kpis span, .activity-kpis small, .activity-section + p { color: var(--text-secondary); }
+.activity-section, #overview { scroll-margin-top: 110px; }
+.activity-controls nav { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .78rem; font-weight: 700; }
+.activity-controls nav a { color: var(--text-secondary); text-decoration: none; padding: 2px 0; }
+.activity-controls nav a:hover { color: var(--accent); }
+.commit-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+.commit-link:hover { color: var(--accent); }
+.capsules { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 14px; }
+.capsules article { display: grid; gap: 8px; align-content: start; padding: 16px; font-size: .78rem; line-height: 1.5; }
+.capsules span { color: var(--text-secondary); font-size: .72rem; }
+.capsules strong { font-size: .95rem; overflow-wrap: anywhere; }
+.silence { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; padding: 0; list-style: none; color: var(--text-secondary); font-size: .7rem; }
+.silence li { display: inline-flex; align-items: center; gap: 5px; }
+.silence i { width: 10px; height: 10px; border-radius: 2px; }
+.memories { max-height: 460px; }
+.memories thead th { position: sticky; top: 0; background: var(--color-surface); }
+.memories td:nth-child(2) { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.records { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1px; margin: 0; background: var(--color-border); }
+.records div { display: grid; gap: 5px; align-content: start; padding: 16px; background: var(--color-surface); }
+.records dt { color: var(--text-secondary); font-size: .72rem; }
+.records dd { margin: 0; font-family: var(--font-display); font-size: 1.3rem; font-weight: 700; letter-spacing: -.04em; }
+.records p { font-size: .74rem; line-height: 1.5; }
+
+@media (max-width: 980px) {
+  .activity-section, #overview { scroll-margin-top: 12px; }
+}

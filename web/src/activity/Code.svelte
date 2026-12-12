@@ -17,7 +17,7 @@
   const days = $derived(biggestDays(context.commits).slice(0, 10));
 </script>
 
-<h2 class="activity-section">Code</h2>
+<h2 class="activity-section" id="code">Code</h2>
 <p>Merges count as activity but not as lines. Generated files and lockfiles do count, so most scales here are logarithmic.</p>
 <div class="activity-grid">
   <ChartPanel wide title="Lines added and removed" subtitle={`Per ${context.bucket}, log scale`} option={linesOption(context.commits, context.buckets, context.bucket)} empty={!context.commits.length} />

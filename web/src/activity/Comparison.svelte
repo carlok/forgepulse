@@ -3,7 +3,7 @@
   import type { RepoStats } from '../lib/activity';
   import ChartPanel from './ChartPanel.svelte';
   import { isWork, repoStats } from '../lib/activity';
-  import { ageOption, mapOption, mapPoints, timeShareOption, whoOption } from './compare';
+  import { ageOption, mapOption, mapPoints, riverOption, timeShareOption, whoOption } from './compare';
   import { ago, formatHours, metricUnit, plural, shortName, whole } from './style';
 
   let { context, names }: { context: ActivityContext; names: string[] } = $props();
@@ -29,9 +29,11 @@
   };
 </script>
 
-<h2 class="activity-section">{context.repository ? 'People and tools' : 'Comparison'}</h2>
+<h2 class="activity-section" id="comparison">{context.repository ? 'People and tools' : 'Comparison'}</h2>
 <div class="activity-grid">
   {#if !context.repository}
+    <ChartPanel wide title="Where your attention flowed" subtitle={`Estimated hours per ${context.bucket}: the wider the river, the more you worked`} height={360}
+      option={riverOption(context.slices, context.colors, context.buckets, context.bucket)} empty={noWork || context.buckets.length < 2} />
     <ChartPanel wide title="Time by repository" subtitle="Share of estimated hours per month" option={timeShareOption(context.slices, context.colors, context.from, context.now)} height={340} empty={noWork} />
   {/if}
   <ChartPanel wide title="Who did the work" subtitle="Share of commits per month. AI help shows only when a commit names the assistant." option={whoOption(context.commits, context.from, context.now)} empty={!context.commits.length} />
@@ -40,7 +42,7 @@
       option={ageOption(names, context.allCommits, context.colors, context.metric, context.now)} empty={!names.length} />
     <ChartPanel wide title="Repository map" subtitle="Active days against lines changed, both log scales; a bigger circle has more commits" height={440} option={mapOption(points)} empty={!points.length} onselect={(event) => context.openRepo(points[event.dataIndex].repo)} />
     <section class="panel activity-panel wide">
-      <div class="panel-title"><div><h3>Repository table</h3><span>Whole history. Active: a commit in the last 30 days. Quiet: within a year. Consistency: weeks with a commit since the first one.</span></div></div>
+      <div class="panel-title"><div><h3>Repository table</h3><span>Repositories with a commit in this time frame; the figures cover their whole history. Active: a commit in the last 30 days. Quiet: within a year. Consistency: weeks with a commit since the first one.</span></div></div>
       <div class="scroll"><table><thead><tr><th>Repository</th><th>Status</th>
         {#each COLUMNS as [column, name] (column)}<th aria-sort={sort.column === column ? (sort.descending ? 'descending' : 'ascending') : 'none'}><button type="button" class="sort-header" class:active={sort.column === column} onclick={() => sortBy(column)}>{name}</button></th>{/each}
       </tr></thead><tbody>

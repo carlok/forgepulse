@@ -447,11 +447,6 @@ export function mostConsistent(stats: RepoStats[]): RepoStats | null {
   return stats.filter((repo) => repo.weeks >= 8).sort((a, b) => b.consistency - a.consistency || b.commits - a.commits)[0] ?? null;
 }
 
-/** Repositories with a real history and no commit for over 30 days, the latest to stop first. */
-export function goneQuiet(stats: RepoStats[]): RepoStats[] {
-  return stats.filter((repo) => repo.status !== 'active' && repo.commits >= 20).sort((a, b) => b.last - a.last);
-}
-
 const CSV_COLUMNS = ['repository', 'oid', 'authored_at', 'who', 'assistant', 'added', 'removed', 'files', 'merge', 'headline'];
 
 export function commitsCsv(commits: Commit[]): string {

@@ -9,7 +9,7 @@
   const smoothing = $derived(`smoothed with a Gaussian of ${plural(Math.round(bandwidth(context.from, context.now) / DAY), 'day')}`);
 </script>
 
-<h2 class="activity-section">Density</h2>
+<h2 class="activity-section" id="density">Density</h2>
 <div class="activity-grid">
   {#if context.repository}
     <ChartPanel wide title="Commit density" subtitle={`Commits a week, ${smoothing}`} option={densityOption(context.commits, context.from, context.now)} empty={!context.commits.length} />

@@ -1,11 +1,11 @@
 /** Repositories, and people and tools, next to each other. */
 import type { EChartsCoreOption } from 'echarts';
 import {
-  bucketed, bucketsBetween, fromSymlog, groupBy, growthByAge, sum, symlog, type Commit, type Metric, type RepoStats, type WorkSlice
+  bucketed, bucketsBetween, fromSymlog, groupBy, growthByAge, sum, symlog, type Bucket, type Commit, type Metric, type RepoStats, type WorkSlice
 } from '../lib/activity';
 import { logLabel, rankedTooltip, repoLegend, repoLines } from './code';
 import {
-  AXIS, BASE, bucketShort, COMMITS, compact, dot, escape, formatHours, GROUPS, LEGEND, OTHER, PALETTE, plural, shortName, SURFACE, TOOLTIP, whole
+  AXIS, BASE, bucketShort, bucketTitle, COMMITS, compact, dot, escape, formatHours, GROUPS, LEGEND, OTHER, PALETTE, plural, shortName, SURFACE, TOOLTIP, whole
 } from './style';
 
 interface Band { name: string; color: string; values: number[]; }
@@ -40,6 +40,31 @@ export function timeShareOption(slices: WorkSlice[], colors: Map<string, string>
   const bands = [...colors].filter(([name]) => groups.has(name)).map(([name, color]): Band => ({ name: shortName(name), color, values: values(groups.get(name)!) }));
   if (groups.has('')) bands.push({ name: 'Others', color: OTHER, values: values(groups.get('')!) });
   return shareOption(bands, months, formatHours);
+}
+
+/** The same hours as a river: its width is how much you worked, its bands what on. */
+export function riverOption(slices: WorkSlice[], colors: Map<string, string>, buckets: number[], bucket: Bucket): EChartsCoreOption {
+  const groups = groupBy(slices, (slice) => (colors.has(slice.repo) ? slice.repo : ''));
+  const bands = [...colors].filter(([name]) => groups.has(name)).map(([name, color]) => ({ key: name, name: shortName(name), color }));
+  if (groups.has('')) bands.push({ key: '', name: 'Others', color: OTHER });
+  const hours = new Map(bands.map(({ key, name }) => [name, bucketed(groups.get(key)!, buckets, bucket, (slice) => slice.time, (slice) => slice.hours)]));
+  return {
+    ...BASE, color: bands.map((band) => band.color), legend: { ...LEGEND, data: bands.map((band) => band.name) },
+    tooltip: {
+      ...TOOLTIP, trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: '#8fa3ad' } },
+      formatter: (points: { value: [number, number, string]; color: string }[]) => {
+        const at = buckets.indexOf(points[0].value[0]);
+        const rows = bands.map((band) => ({ ...band, hours: hours.get(band.name)![at] })).filter((band) => band.hours > 0).sort((a, b) => b.hours - a.hours);
+        return [`<b>${bucketTitle(buckets[at], bucket)}</b>`, `about ${formatHours(sum(rows.map((row) => row.hours)))}`, ...rows.map((row) => `${dot(row.color)}${escape(row.name)}: ${formatHours(row.hours)}`)].join('<br>');
+      }
+    },
+    singleAxis: { ...AXIS, type: 'time', left: 16, right: 16, top: 44, bottom: 28, splitLine: { show: true, lineStyle: { color: '#1f2a35' } }, axisLabel: { ...AXIS.axisLabel, hideOverlap: true } },
+    series: [{
+      type: 'themeRiver', boundaryGap: ['4%', '4%'], label: { show: false }, itemStyle: { borderColor: SURFACE, borderWidth: 1 }, emphasis: { focus: 'self' },
+      // Every band needs a value at every point, zeros included.
+      data: bands.flatMap(({ name }) => buckets.map((start, index) => [start, hours.get(name)![index], name]))
+    }]
+  };
 }
 
 /** Fixed, so an assistant keeps its colour on every page. */

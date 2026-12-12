@@ -45,6 +45,10 @@ export function formatDay(time: number): string {
   return new Date(time).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+export function formatTime(time: number): string {
+  return new Date(time).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
+}
+
 export function formatHours(hours: number): string {
   return hours < 10 ? `${hours.toFixed(1)} h` : `${whole(hours)} h`;
 }
@@ -77,6 +81,7 @@ export const TOOLTIP = {
 
 export const BASE = {
   backgroundColor: 'transparent', color: PALETTE, animationDuration: 300,
+  animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   textStyle: { fontFamily: "'JetBrains Mono', ui-monospace, monospace" }
 };
 

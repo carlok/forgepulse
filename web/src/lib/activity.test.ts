@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   biggestDays, box, bucketed, commitsCsv, bucketsBetween, commitSizes, fromSymlog, growthByAge, sessionLengths, symlog, workWeekday, codeCandles, consistency, dayKey, DAY, daysBetween, density, hourDensity, HOUR,
-  goneQuiet, longestGap, longestStreak, matrixRows, mostConsistent, notableDays, parseActivity, quantileSteps, repoStats,
+  longestGap, longestStreak, matrixRows, mostConsistent, notableDays, parseActivity, quantileSteps, repoStats,
   sortMatrix, status, sum, summarise,
   weekHours, workSessions, type Commit
 } from './activity';
@@ -219,7 +219,7 @@ describe('summary', () => {
     expect(summarise([], [], 0, now)).toMatchObject({ commits: 0, activeDays: 0, streak: null, gap: null });
   });
 
-  it('ignores young repositories for consistency and finds the ones that stopped', () => {
+  it('ignores young repositories for consistency', () => {
     const commits = [
       ...Array.from({ length: 20 }, (_, index) => commit(`2026-08-${String(index + 1).padStart(2, '0')}T10:00:00Z`, { repo: 'o/stopped' })),
       commit('2026-06-01T10:00:00Z', { repo: 'o/tiny' }),
@@ -228,7 +228,6 @@ describe('summary', () => {
     const stats = repoStats(commits, workSessions(commits).slices, now);
     expect(stats.map((repo) => [repo.repo, repo.status])).toEqual([['o/stopped', 'quiet'], ['o/tiny', 'quiet'], ['o/young', 'active']]);
     expect(mostConsistent(stats)?.repo).toBe('o/stopped');
-    expect(goneQuiet(stats).map((repo) => repo.repo)).toEqual(['o/stopped']);
   });
 
   it('exports commits with quoting', () => {

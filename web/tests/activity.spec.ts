@@ -14,11 +14,16 @@ const repositories = [
     // Most commits, last touched a while ago.
     name: 'carlok/steady', description: 'Steady work', stars: 3, created_at: ago(200),
     commits: [...Array.from({ length: 30 }, (_, index) => commit(190 - index * 4, 'me', index % 2 ? 'Claude' : null)), commit(60, 'bot')],
-    releases: [{ name: '<img src=x onerror="window.pwned=1">v1', day: ago(70).slice(0, 10) }], traffic: [{ day: ago(5).slice(0, 10), views: 7, clones: 11 }]
+    releases: [{ name: '<img src=x onerror="window.pwned=1">v1', day: ago(80).slice(0, 10) }], traffic: [{ day: ago(5).slice(0, 10), views: 7, clones: 11 }]
   },
   {
     name: 'carlok/fresh', description: 'Fresh work', stars: 1, created_at: ago(20),
     commits: [commit(9), commit(8, 'agent', 'Cursor'), commit(7, 'me', 'Claude', 1), commit(7), commit(3), commit(2)], releases: [], traffic: []
+  },
+  {
+    // Only ever touched alongside steady, and silent for months.
+    name: 'carlok/aside', description: 'A side project', stars: 0, created_at: ago(90),
+    commits: [commit(78, 'me', null, 1), commit(74, 'me', null, 1)], releases: [], traffic: []
   }
 ];
 
@@ -39,15 +44,16 @@ const kpi = (page: Page, name: string) => page.locator('.kpis article', { hasTex
 test('the overview draws every diagram without errors', async ({ page }) => {
   const problems = await open(page, '/activity');
   await expect(page.getByRole('heading', { name: 'All repositories' })).toBeVisible();
-  await expect(kpi(page, 'Commits')).toHaveText('37');
+  await expect(kpi(page, 'Commits')).toHaveText('39');
   const titles = await page.locator('.activity-panel h3').allTextContents();
   expect(titles).toEqual([
-    'Repository activity matrix', 'Activity over time', 'Commit density by repository', 'Commits against views and clones', 'Around the clock',
+    'Repository activity matrix', 'Activity over time', 'Left behind', 'Where your hours sleep', 'Waiting for a release',
+    'Worked on together', 'Pick up where you left off', 'Your records', 'Commit density by repository', 'Commits against views and clones', 'Every commit', 'Around the clock',
     'Weekday and hour', 'Active and quiet days', 'Estimated hours per week', 'Session lengths', 'Lines added and removed', 'Commit size candles',
-    'Net lines by repository', 'Largest commits', 'Biggest days', 'Time by repository', 'Who did the work', 'Growth by repository age', 'Repository map', 'Repository table'
+    'Net lines by repository', 'Largest commits', 'Biggest days', 'Where your attention flowed', 'Time by repository', 'Who did the work', 'Growth by repository age', 'Repository map', 'Repository table'
   ]);
   // echarts may layer several canvases in one chart.
-  await expect(page.locator('.activity-chart > div', { has: page.locator('canvas') })).toHaveCount(16);
+  await expect(page.locator('.activity-chart > div', { has: page.locator('canvas') })).toHaveCount(22);
   await expect(page.locator('.activity-empty')).toHaveCount(0);
   expect(problems).toEqual([]);
 });
@@ -55,6 +61,7 @@ test('the overview draws every diagram without errors', async ({ page }) => {
 test('matrix cells name their dates, and a row opens its repository', async ({ page }) => {
   await open(page, '/activity?bucket=quarter');
   const chart = matrix(page).locator('.activity-chart > div');
+  await chart.scrollIntoViewIfNeeded();
   const area = (await chart.boundingBox())!;
   // Rows start 62px down and are 18px tall; the newest bucket ends 84px from the right edge.
   await page.mouse.move(area.x + area.width - 100, area.y + 62 + 9);
@@ -81,7 +88,7 @@ test('sorting the matrix reorders its rows', async ({ page }) => {
 test('controls live in the URL and filter every figure', async ({ page }) => {
   await open(page, '/activity');
   await page.getByRole('button', { name: 'Bots' }).click();
-  await expect(kpi(page, 'Commits')).toHaveText('36');
+  await expect(kpi(page, 'Commits')).toHaveText('38');
   await page.getByRole('button', { name: '30 days' }).click();
   await page.getByRole('button', { name: 'Month', exact: true }).click();
   await expect(kpi(page, 'Commits')).toHaveText('6');
@@ -92,10 +99,31 @@ test('controls live in the URL and filter every figure', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Bots' })).toHaveAttribute('aria-pressed', 'false');
 });
 
+test('a repository without commits in the time frame disappears from the page', async ({ page }) => {
+  await open(page, '/activity');
+  const table = page.locator('.activity-panel', { hasText: 'Repository table' }).locator('tbody tr');
+  await expect(table).toHaveCount(3);
+  await expect(page.locator('.memories tbody tr')).toHaveCount(2);
+  await page.getByRole('button', { name: '30 days' }).click();
+  await expect(matrix(page)).toContainText('2 without commits here are hidden');
+  await expect(table).toHaveCount(1);
+  await expect(table).toContainText('fresh');
+  await expect(page.locator('.memories')).toHaveCount(0);
+  await expect(page.getByText('Nothing left behind in this time frame')).toBeVisible();
+});
+
+test('section links scroll without leaving a history entry', async ({ page }) => {
+  await open(page, '/activity');
+  const before = await page.evaluate(() => history.length);
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Comparison' }).click();
+  await expect(page.getByRole('heading', { name: 'Comparison' })).toBeInViewport();
+  expect(await page.evaluate(() => [history.length, location.hash])).toEqual([before, '']);
+});
+
 test('a repository page shows its own diagrams and never runs markup from a release name', async ({ page }) => {
   const problems = await open(page, '/activity/carlok/steady');
   await expect(page.locator('.activity-panel h3')).toHaveText([
-    'Activity over time', 'Commit density', 'Commits against views and clones', 'Around the clock', 'Weekday and hour', 'Active and quiet days',
+    'Activity over time', 'Commit density', 'Commits against views and clones', 'Every commit', 'Around the clock', 'Weekday and hour', 'Active and quiet days',
     'Estimated hours per week', 'Session lengths', 'Lines added and removed', 'Commit size candles', 'Code size candles', 'Largest commits', 'Biggest days', 'Who did the work'
   ]);
   const chart = page.locator('.activity-panel', { hasText: 'Activity over time' }).locator('.activity-chart > div');
