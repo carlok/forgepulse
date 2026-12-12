@@ -86,6 +86,16 @@ podman inspect forgepulse-app --format '{{json .State.Health}}'
 
 For a drop-in alternative base with the same layout, [Docker Hardened Images](https://dhi.io/) publish Distroless-compatible variants when your registry provides them without extra authentication.
 
+## Activity pages
+
+`/activity` shows when and how you work across all your public repositories that are neither forks nor archived; `/activity/owner/name` shows the same for one. A matrix with one row per repository comes first, followed by commit density, time of day, estimated hours, code size and comparisons. The range, grouping, measure and people you pick are kept in the URL.
+
+**Whose commits count.** Yours (split into alone and with an AI assistant, when the commit names one as co-author), those made by coding agents under their own account, and those made by bots. An agent's or bot's commit is left out when another person is its co-author or opened its pull request. Other people's commits are never shown. If some of your commits carry a name that isn't linked to your GitHub account, list it with its repository in `FORGEPULSE_MY_AUTHORS`, for example `my-repo:Old Name,other-repo:Laptop`; the next sync re-reads the history with the new rule.
+
+**Estimated hours** come from commit times alone. Commits less than 2 hours apart form one session, even across repositories, and each session gets 30 minutes before its first commit. Bots are left out, because they run on schedules. Work that never became a commit is invisible.
+
+Only the default branch is read. Merge commits count as activity, but not towards lines. The first sync after upgrading reads the full history over GraphQL; later ones read only repositories with new commits. A read-only token for public repositories is enough.
+
 ## API surface
 
 | Endpoint | Purpose |
@@ -93,6 +103,7 @@ For a drop-in alternative base with the same layout, [Docker Hardened Images](ht
 | `GET /api/health` | Liveness check |
 | `GET /api/v1/dashboard?q=&ranking=human_attention\|clone_volume&sort=&dir=&page=&per_page=&include_archived=&include_forks=` | Scoped summaries, KPIs, charts, ranking explanations, and traffic diagnoses |
 | `GET /api/v1/repositories/{owner}/{repository}` | Stored repository traffic, referrers, paths, and stars |
+| `GET /api/v1/activity?repository=` | Commits, releases and traffic of your public repositories that are neither forks nor archived; `repository=owner/name` narrows it to one |
 | `GET /api/v1/export.jsonl?q=&include_archived=&include_forks=` | One complete, scoped repository record per JSONL line |
 | `POST /api/v1/sync` | Trigger an authenticated collection run |
 | `GET /api/v1/sync-runs` | Most recent collection outcomes |

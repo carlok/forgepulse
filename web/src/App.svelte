@@ -7,11 +7,13 @@
   import { exportUrl, loadDashboard, loadHealth, loadRepository, loadStarEvents, loadSyncRuns, triggerSync, type Dashboard, type RepositoryDetail, type StarEvent } from './lib/api';
   import { formatPercent, formatStatistic, ordinal, selectedStatistics, type StatisticMetric } from './lib/stats';
   import { CHART_COLORS } from './lib/theme';
-  import { chartCsv, chartCsvFilename, seriesValues, unionDays, type NamedSeries } from './lib/charts';
+  import { chartCsv, chartCsvFilename, downloadCsv, seriesValues, unionDays, type NamedSeries } from './lib/charts';
   import { formatUpdatedAt } from './lib/time';
   import { trendPresentation } from './lib/trend';
   import { buildLabel } from './lib/api';
   import { loadSkip, saveSkip } from './lib/preferences';
+  import Activity from './Activity.svelte';
+  import { activityPath, activityRoute } from './lib/activityView';
   import { attentionRankLabel, inBothTopN, NO_SIGNAL_TITLE, showAttentionTrend } from './lib/rank';
 
   let dashboard: Dashboard | null = null;
@@ -31,6 +33,7 @@
   let sortDir: 'asc' | 'desc' = 'desc';
   let selectedRepository = repositoryFromPath();
   let showingStars = window.location.pathname === '/stars';
+  let activity = activityRoute(window.location.pathname);
   let starEvents: StarEvent[] | null = null;
   const PER_PAGE = 25;
   let page = 1;
@@ -50,7 +53,7 @@
   // recomputed per page — it's expected for a whole page to land on one side of it.
   $: medianClones = dashboard?.repository_clone_daily_median ?? null;
   $: syncStatusText = lastSyncedAt ? formatUpdatedAt(lastSyncedAt, new Date(now)) : null;
-  $: if (chartElement && dashboard && !selectedRepository && !showingStars) renderDashboardChart();
+  $: if (chartElement && dashboard && !selectedRepository && !showingStars && !activity) renderDashboardChart();
   $: if (detailChartElement && detail && selectedRepository) renderRepositoryChart();
 
   onMount(() => {
@@ -58,18 +61,12 @@
     void loadHealth().then((health) => { buildInfo = buildLabel(health); }).catch(() => {});
     void loadSyncStatus();
     const resize = () => { chart?.resize(); detailChart?.resize(); };
-    const popstate = () => {
-      disposeCharts();
-      selectedRepository = repositoryFromPath();
-      showingStars = window.location.pathname === '/stars';
-      void loadCurrentPage();
-    };
     const clock = window.setInterval(() => { now = Date.now(); }, 60_000);
     window.addEventListener('resize', resize);
-    window.addEventListener('popstate', popstate);
+    window.addEventListener('popstate', followLocation);
     return () => {
       window.removeEventListener('resize', resize);
-      window.removeEventListener('popstate', popstate);
+      window.removeEventListener('popstate', followLocation);
       window.clearInterval(clock);
       chart?.dispose();
       detailChart?.dispose();
@@ -81,7 +78,25 @@
     return match ? `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}` : null;
   }
 
+  /** Shows whatever page the address bar names. */
+  function followLocation() {
+    disposeCharts();
+    const repository = repositoryFromPath();
+    if (repository !== selectedRepository) detail = null;
+    selectedRepository = repository;
+    showingStars = window.location.pathname === '/stars';
+    activity = activityRoute(window.location.pathname);
+    void loadCurrentPage();
+  }
+
+  function openPath(path: string) {
+    history.pushState({}, '', path);
+    followLocation();
+    window.scrollTo(0, 0);
+  }
+
   async function loadCurrentPage() {
+    if (activity) return; // The Activity page loads its own data.
     if (selectedRepository) await refreshDetail();
     else if (showingStars) await refreshStars();
     else await refresh();
@@ -184,6 +199,7 @@
     disposeCharts();
     selectedRepository = name;
     showingStars = false;
+    activity = null;
     detail = null;
     history.pushState({}, '', `/repositories/${name.split('/').map(encodeURIComponent).join('/')}`);
     void refreshDetail();
@@ -193,6 +209,7 @@
     disposeCharts();
     selectedRepository = null;
     showingStars = false;
+    activity = null;
     detail = null;
     page = 1;
     history.pushState({}, '', '/');
@@ -319,27 +336,25 @@
   /** Downloads the chart's data as CSV, keeping only the series switched on in its legend. */
   function downloadChartCsv(instance: echarts.ECharts | undefined, data: ChartData, scope: string) {
     const legend = (instance?.getOption() as { legend?: { selected?: Record<string, boolean> }[] } | undefined)?.legend?.[0];
-    const blob = new Blob([chartCsv(data.days, data.series, legend?.selected)], { type: 'text/csv;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = chartCsvFilename(scope, data.days);
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 0);
+    downloadCsv(chartCsv(data.days, data.series, legend?.selected), chartCsvFilename(scope, data.days));
   }
 </script>
 
-<svelte:head><title>{selectedRepository ? `${selectedRepository} · ForgePulse` : showingStars ? 'Stars · ForgePulse' : 'ForgePulse'}</title></svelte:head>
+<svelte:head><title>{activity ? `${activity.repository ?? 'Activity'} · ForgePulse` : selectedRepository ? `${selectedRepository} · ForgePulse` : showingStars ? 'Stars · ForgePulse' : 'ForgePulse'}</title></svelte:head>
 
 <main>
   <aside>
     <a class="brand" href="/" on:click={(event) => navigate(event, goHome)}>ForgePulse</a>
     <p>Local repository traffic history, retained beyond the rolling source window.</p>
     <a class="project-link" href="https://github.com/carlok/forgepulse" target="_blank" rel="noreferrer">ForgePulse project<ExternalLink size={13} /></a>
-    {#if !selectedRepository && !showingStars}<a class="button export-link" href={exportUrl(query, { includeArchived: !skipArchived, includeForks: !skipForks })}><Download size={14} />Export JSONL</a>{/if}
+    <a class="project-link activity-link" href="/activity" on:click={(event) => navigate(event, () => openPath('/activity'))}>Activity</a>
+    {#if !selectedRepository && !showingStars && !activity}<a class="button export-link" href={exportUrl(query, { includeArchived: !skipArchived, includeForks: !skipForks })}><Download size={14} />Export JSONL</a>{/if}
   </aside>
   <section class="content">
-    {#if selectedRepository}
-      <header><div><span class="eyebrow">Repository detail</span><h1><a class="repository-title-link" href={`https://github.com/${selectedRepository}`} target="_blank" rel="noreferrer">{selectedRepository}<ExternalLink size={18} /></a></h1></div><button class="back" on:click={goHome}><ArrowLeft size={14} />All repositories</button></header>
+    {#if activity}
+      <Activity repository={activity.repository} open={openPath} />
+    {:else if selectedRepository}
+      <header><div><span class="eyebrow">Repository detail</span><h1><a class="repository-title-link" href={`https://github.com/${selectedRepository}`} target="_blank" rel="noreferrer">{selectedRepository}<ExternalLink size={18} /></a></h1></div><div class="activity-links">{#if detail && !detail.summary.is_fork && !detail.summary.is_archived}<a class="back" href={activityPath(selectedRepository)} on:click={(event) => navigate(event, () => openPath(activityPath(selectedRepository)))}>Activity</a>{/if}<button class="back" on:click={goHome}><ArrowLeft size={14} />All repositories</button></div></header>
       {#if error}<p class="error">{error}</p>{/if}
       {#if detail}
         <p class="description">{detail.summary.description || 'No repository description.'}</p>

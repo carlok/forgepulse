@@ -1,0 +1,19 @@
+<script lang="ts">
+  import type { ActivityContext } from './context';
+  import ChartPanel from './ChartPanel.svelte';
+  import { isWork } from '../lib/activity';
+  import { calendarHeight, calendarOption, dayCurveOption, hasDayCurve, hoursOption, sessionOption, weekHoursOption } from './rhythm';
+
+  let { context }: { context: ActivityContext } = $props();
+  const noWork = $derived(!context.commits.some(isWork));
+</script>
+
+<h2 class="activity-section">Time of day</h2>
+<p>In your local time, from 04:00 to 04:00. Bots run on schedules, so they only appear as their own line in the first chart.</p>
+<div class="activity-grid">
+  <ChartPanel title="Around the clock" subtitle="Share of commits per hour, smoothed" option={dayCurveOption(context.commits)} empty={!hasDayCurve(context.commits)} />
+  <ChartPanel title="Weekday and hour" subtitle="Commits" option={weekHoursOption(context.commits)} empty={noWork} />
+  <ChartPanel wide title="Active and quiet days" subtitle="Commits per day" option={calendarOption(context.commits, context.from, context.now)} height={calendarHeight(context.from, context.now)} empty={noWork} />
+  <ChartPanel title={`Estimated hours per ${context.bucket}`} subtitle="Commits under 2 hours apart, plus 30 minutes before the first" option={hoursOption(context.slices, context.buckets, context.bucket)} empty={noWork} />
+  <ChartPanel title="Session lengths" subtitle={context.repository ? 'Time given to this repository per session' : 'Number of sessions'} option={sessionOption(context.slices)} empty={noWork} />
+</div>

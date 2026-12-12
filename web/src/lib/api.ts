@@ -1,8 +1,12 @@
+import type { ActivityResponse } from './activity';
+
 export interface Repository {
   name: string;
   description: string;
   stars: number;
   forks: number;
+  is_fork: boolean;
+  is_archived: boolean;
 }
 
 export type RankTrend = 'up' | 'down' | 'stable' | 'unknown';
@@ -171,6 +175,12 @@ export async function loadRepository(name: string): Promise<RepositoryDetail> {
   const response = await fetch(`/api/v1/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`);
   if (!response.ok) throw new Error(`Repository request failed: ${response.status}`);
   return response.json() as Promise<RepositoryDetail>;
+}
+
+export async function loadActivity(): Promise<ActivityResponse> {
+  const response = await fetch('/api/v1/activity');
+  if (!response.ok) throw new Error(`Activity request failed: ${response.status}`);
+  return response.json() as Promise<ActivityResponse>;
 }
 
 export function exportUrl(query = '', scope: RepositoryScope = {}): string {
