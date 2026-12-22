@@ -50,10 +50,10 @@ test('the overview draws every diagram without errors', async ({ page }) => {
     'Repository activity matrix', 'Activity over time', 'Left behind', 'Where your hours sleep', 'Waiting for a release',
     'Worked on together', 'Pick up where you left off', 'Your records', 'Commit density by repository', 'Commits against views and clones', 'Every commit', 'Around the clock',
     'Weekday and hour', 'Active and quiet days', 'Estimated hours per week', 'Session lengths', 'Lines added and removed', 'Commit size candles',
-    'Net lines by repository', 'Largest commits', 'Biggest days', 'Where your attention flowed', 'Time by repository', 'Who did the work', 'Growth by repository age', 'Repository map', 'Repository table'
+    'Net lines by repository', 'Largest commits', 'Biggest days', 'Where your time went', 'Hours by weekday', 'Where your attention flowed', 'Time by repository', 'Who did the work', 'Growth by repository age', 'Repository map', 'Repository table'
   ]);
   // echarts may layer several canvases in one chart.
-  await expect(page.locator('.activity-chart > div', { has: page.locator('canvas') })).toHaveCount(22);
+  await expect(page.locator('.activity-chart > div', { has: page.locator('canvas') })).toHaveCount(24);
   await expect(page.locator('.activity-empty')).toHaveCount(0);
   expect(problems).toEqual([]);
 });

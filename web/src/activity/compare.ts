@@ -1,11 +1,11 @@
 /** Repositories, and people and tools, next to each other. */
 import type { EChartsCoreOption } from 'echarts';
 import {
-  bucketed, bucketsBetween, fromSymlog, groupBy, growthByAge, sum, symlog, type Bucket, type Commit, type Metric, type RepoStats, type WorkSlice
+  bucketed, bucketsBetween, fromSymlog, groupBy, growthByAge, sum, symlog, weekdayCounts, workWeekday, type Bucket, type Commit, type Metric, type RepoStats, type WorkSlice
 } from '../lib/activity';
 import { logLabel, rankedTooltip, repoLegend, repoLines } from './code';
 import {
-  AXIS, BASE, bucketShort, bucketTitle, COMMITS, compact, dot, escape, formatHours, GROUPS, LEGEND, OTHER, PALETTE, plural, shortName, SURFACE, TOOLTIP, whole
+  AXIS, BASE, bucketShort, bucketTitle, COMMITS, compact, dot, escape, formatHours, GROUPS, HOURS, LEGEND, OTHER, PALETTE, plural, shortName, SURFACE, TEXT_MUTED, TOOLTIP, whole
 } from './style';
 
 interface Band { name: string; color: string; values: number[]; }
@@ -40,6 +40,64 @@ export function timeShareOption(slices: WorkSlice[], colors: Map<string, string>
   const bands = [...colors].filter(([name]) => groups.has(name)).map(([name, color]): Band => ({ name: shortName(name), color, values: values(groups.get(name)!) }));
   if (groups.has('')) bands.push({ name: 'Others', color: OTHER, values: values(groups.get('')!) });
   return shareOption(bands, months, formatHours);
+}
+
+/** Slices with a name; past these a slice is too thin to label, so the rest share one. */
+const SLICES = 12;
+
+/** Where the estimated hours went: a slice per repository, the small ones together. */
+export function hourShareOption(slices: WorkSlice[], colors: Map<string, string>): EChartsCoreOption {
+  const total = sum(slices.map((slice) => slice.hours));
+  const repos = [...groupBy(slices, (slice) => slice.repo)].map(([repo, own]) => ({ repo, hours: sum(own.map((slice) => slice.hours)) }))
+    .sort((a, b) => b.hours - a.hours);
+  const big = repos.slice(0, SLICES).filter((item) => item.hours >= total * 0.01);
+  const rest = repos.slice(big.length);
+  const data = big.map(({ repo, hours }) => ({ name: shortName(repo), value: hours, repo, itemStyle: { color: colors.get(repo) ?? OTHER } }));
+  if (rest.length) data.push({ name: `${rest.length} others`, value: sum(rest.map((item) => item.hours)), repo: '', itemStyle: { color: '#3d4b55' } });
+  return {
+    ...BASE,
+    tooltip: {
+      ...TOOLTIP,
+      formatter: ({ name, value, percent, data: slice }: { name: string; value: number; percent: number; data: { repo: string } }) => [
+        `<b>${escape(name)}</b>`, `about ${formatHours(value)}, ${percent.toFixed(1)}% of ${formatHours(total)}`,
+        ...(slice.repo ? [] : rest.slice(0, 8).map((item) => `${escape(shortName(item.repo))}: ${formatHours(item.hours)}`)), rest.length > 8 && !slice.repo ? '…' : ''
+      ].filter(Boolean).join('<br>')
+    },
+    series: [{
+      type: 'pie', radius: ['36%', '60%'], center: ['50%', '54%'], minAngle: 2, avoidLabelOverlap: true, startAngle: 90,
+      itemStyle: { borderColor: SURFACE, borderWidth: 2, borderRadius: 3 },
+      label: { color: '#d7e2e9', fontSize: 11, overflow: 'none', formatter: ({ name, percent }: { name: string; percent: number }) => `${name}\n${Math.round(percent)}%` },
+      labelLine: { lineStyle: { color: '#5f7480' }, length: 8, length2: 10 },
+      emphasis: { scaleSize: 4 },
+      data
+    }]
+  };
+}
+
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/** Estimated hours on an average day of each weekday in the range. */
+export function weekdayHoursOption(slices: WorkSlice[], from: number, now: number): EChartsCoreOption {
+  const days = weekdayCounts(from, now);
+  const hours = new Array<number>(7).fill(0);
+  for (const slice of slices) hours[workWeekday(slice.time)] += slice.hours;
+  const average = hours.map((value, index) => (days[index] ? value / days[index] : 0));
+  return {
+    ...BASE,
+    tooltip: {
+      ...TOOLTIP, trigger: 'axis', axisPointer: { type: 'shadow' },
+      formatter: ([{ dataIndex: at }]: { dataIndex: number }[]) =>
+        `<b>${WEEKDAYS[at]}</b><br>${dot(HOURS)}about ${formatHours(average[at])} a day<br><span style="color:${TEXT_MUTED}">${formatHours(hours[at])} over ${plural(days[at], 'day')}</span>`
+    },
+    grid: { left: 46, right: 16, top: 30, bottom: 28 },
+    xAxis: { ...AXIS, type: 'category', data: WEEKDAYS, splitLine: { show: false } },
+    yAxis: { ...AXIS, type: 'value', name: 'hours a day', nameTextStyle: { ...AXIS.nameTextStyle, align: 'left' }, axisLabel: { ...AXIS.axisLabel, formatter: (value: number) => formatHours(value) } },
+    series: [{
+      type: 'bar', name: 'Hours a day', color: HOURS, barMaxWidth: 34, itemStyle: { borderRadius: [4, 4, 0, 0] },
+      label: { show: true, position: 'top', color: '#d7e2e9', fontSize: 11, formatter: ({ value }: { value: number }) => (value ? formatHours(value) : '') },
+      data: average
+    }]
+  };
 }
 
 /** The same hours as a river: its width is how much you worked, its bands what on. */

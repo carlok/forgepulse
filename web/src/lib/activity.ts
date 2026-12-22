@@ -234,6 +234,23 @@ export function hourDensity(times: number[], bandwidth = 0.75): [number, number]
   });
 }
 
+/**
+ * Average events an hour on one day, Gaussian-smoothed and wrapping at midnight: the area under
+ * the curve is events a day. Unlike `hourDensity`, a group that is active less often stays smaller.
+ */
+export function hourRate(times: number[], days: number): [number, number][] {
+  return hourDensity(times).map(([at, share]) => [at, days ? (share / 100) * times.length / days : 0]);
+}
+
+/** How many days of each weekday (Monday = 0) the calendar days from `from` to `now` hold. */
+export function weekdayCounts(from: number, now: number): number[] {
+  const counts = new Array<number>(7).fill(0);
+  const day = new Date(from);
+  day.setHours(12, 0, 0, 0);
+  for (; day.getTime() - 12 * HOUR <= now; day.setDate(day.getDate() + 1)) counts[(day.getDay() + 6) % 7] += 1;
+  return counts;
+}
+
 /** `[weekday (Monday = 0)][hour]` counts, the small hours belonging to the day before. */
 export function weekHours(times: number[]): number[][] {
   const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));

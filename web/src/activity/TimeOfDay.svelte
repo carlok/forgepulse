@@ -17,7 +17,7 @@
 <div class="activity-grid">
   <ChartPanel wide title="Every commit" subtitle="One dot each: the date across, the hour down, bigger for more lines. Click one to open it on GitHub." height={420}
     option={constellationOption(context.commits, context.from, context.now)} empty={!context.commits.length} onselect={openCommit} />
-  <ChartPanel title="Around the clock" subtitle="Share of commits per hour, smoothed" option={dayCurveOption(context.commits)} empty={!hasDayCurve(context.commits)} />
+  <ChartPanel title="Around the clock" subtitle="Commits an hour on an average day of each kind, smoothed. The area is commits a day." option={dayCurveOption(context.commits, context.from, context.now)} empty={!hasDayCurve(context.commits)} />
   <ChartPanel title="Weekday and hour" subtitle="Commits" option={weekHoursOption(context.commits)} empty={noWork} />
   <ChartPanel wide title="Active and quiet days" subtitle="Commits per day" option={calendarOption(context.commits, context.from, context.now)} height={calendarHeight(context.from, context.now)} empty={noWork} />
   <ChartPanel title={`Estimated hours per ${context.bucket}`} subtitle="Commits under 2 hours apart, plus 30 minutes before the first" option={hoursOption(context.slices, context.buckets, context.bucket)} empty={noWork} />

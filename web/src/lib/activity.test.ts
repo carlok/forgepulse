@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  biggestDays, box, bucketed, commitsCsv, bucketsBetween, commitSizes, fromSymlog, growthByAge, sessionLengths, symlog, workWeekday, codeCandles, consistency, dayKey, DAY, daysBetween, density, hourDensity, HOUR,
+  biggestDays, box, bucketed, commitsCsv, bucketsBetween, commitSizes, fromSymlog, growthByAge, sessionLengths, symlog, workWeekday, hourRate, weekdayCounts, codeCandles, consistency, dayKey, DAY, daysBetween, density, hourDensity, HOUR,
   longestGap, longestStreak, matrixRows, mostConsistent, notableDays, parseActivity, quantileSteps, repoStats,
   sortMatrix, status, sum, summarise,
   weekHours, workSessions, type Commit
@@ -102,6 +102,18 @@ describe('distributions', () => {
     expect(at(24.25)).toBeGreaterThan(10);
     expect(at(4)).toBeCloseTo(at(28), 6);
     expect(sum(curve.slice(0, 96).map(([, share]) => share)) / 4).toBeCloseTo(100, 1);
+  });
+
+  it('scales the 24-hour curve to events a day, so rarer days stay smaller', () => {
+    const at = (day: string) => Date.parse(`2026-12-0${day}T09:00:00Z`);
+    const area = (days: number) => sum(hourRate([at('1'), at('2'), at('3'), at('3')], days).slice(0, 96).map(([, rate]) => rate)) / 4;
+    expect(area(5)).toBeCloseTo(0.8, 2);
+    expect(area(0)).toBe(0);
+  });
+
+  it('counts the days of each weekday in a range, both ends included', () => {
+    expect(weekdayCounts(Date.parse('2026-12-07T10:00:00Z'), Date.parse('2026-12-20T10:00:00Z'))).toEqual([2, 2, 2, 2, 2, 2, 2]);
+    expect(weekdayCounts(Date.parse('2026-12-19T23:30:00Z'), Date.parse('2026-12-21T08:00:00Z'))).toEqual([1, 0, 0, 0, 0, 0, 1]);
   });
 
   it('counts weekday hours in local time', () => {

@@ -3,7 +3,7 @@
   import type { RepoStats } from '../lib/activity';
   import ChartPanel from './ChartPanel.svelte';
   import { isWork, repoStats } from '../lib/activity';
-  import { ageOption, mapOption, mapPoints, riverOption, timeShareOption, whoOption } from './compare';
+  import { ageOption, hourShareOption, mapOption, mapPoints, riverOption, timeShareOption, weekdayHoursOption, whoOption } from './compare';
   import { ago, formatHours, metricUnit, plural, shortName, whole } from './style';
 
   let { context, names }: { context: ActivityContext; names: string[] } = $props();
@@ -32,6 +32,11 @@
 <h2 class="activity-section" id="comparison">{context.repository ? 'People and tools' : 'Comparison'}</h2>
 <div class="activity-grid">
   {#if !context.repository}
+    <ChartPanel title="Where your time went" subtitle="Share of estimated hours in this time frame" height={380}
+      option={hourShareOption(context.slices, context.colors)} empty={noWork}
+      onselect={(event) => { const repo = (event.data as { repo?: string })?.repo; if (repo) context.openRepo(repo); }} />
+    <ChartPanel title="Hours by weekday" subtitle="Estimated hours on an average day of each weekday" height={380}
+      option={weekdayHoursOption(context.slices, context.from, context.now)} empty={noWork} />
     <ChartPanel wide title="Where your attention flowed" subtitle={`Estimated hours per ${context.bucket}: the wider the river, the more you worked`} height={360}
       option={riverOption(context.slices, context.colors, context.buckets, context.bucket)} empty={noWork || context.buckets.length < 2} />
     <ChartPanel wide title="Time by repository" subtitle="Share of estimated hours per month" option={timeShareOption(context.slices, context.colors, context.from, context.now)} height={340} empty={noWork} />

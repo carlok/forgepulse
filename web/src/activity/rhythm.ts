@@ -1,7 +1,7 @@
 /** When work happens: density over time, and over the day and week. */
 import type { CustomSeriesRenderItemAPI, EChartsCoreOption } from 'echarts';
 import {
-  bucketed, dayKey, dayStart, DAY, DAY_OPENS, density, groupBy, hourDensity, hourOfDay, isWork, metricValue, quantileSteps, sessionLengths, sum, symlog,
+  bucketed, dayKey, dayStart, DAY, DAY_OPENS, density, groupBy, hourOfDay, hourRate, weekdayCounts, isWork, metricValue, quantileSteps, sessionLengths, sum, symlog,
   weekHours, workWeekday, type Bucket, type Commit, type Repo, type Who, type WorkSlice
 } from '../lib/activity';
 import { WHO } from '../lib/activityView';
@@ -119,35 +119,42 @@ export function attentionOption(commits: Commit[], repos: Repo[], buckets: numbe
 const ENOUGH = 5;
 
 export function hasDayCurve(commits: Commit[]): boolean {
-  return dayCurveGroups(commits).length > 0;
+  return dayCurveGroups(commits, 0, 0).length > 0;
 }
 
-function dayCurveGroups(commits: Commit[]) {
+function dayCurveGroups(commits: Commit[], from: number, now: number) {
   const work = commits.filter(isWork);
+  const days = weekdayCounts(from, now);
+  const weekdays = sum(days.slice(0, 5));
+  const weekends = days[5] + days[6];
   return [
-    { name: 'Weekdays', color: PALETTE[6], type: 'solid', own: work.filter((commit) => workWeekday(commit.time) < 5) },
-    { name: 'Weekends', color: PALETTE[4], type: 'solid', own: work.filter((commit) => workWeekday(commit.time) >= 5) },
-    { name: 'Bots', color: GROUPS.bot.color, type: 'dashed', own: commits.filter((commit) => !isWork(commit)) }
+    { name: 'Weekdays', color: PALETTE[6], type: 'solid', days: weekdays, kind: 'weekday', own: work.filter((commit) => workWeekday(commit.time) < 5) },
+    { name: 'Weekends', color: PALETTE[4], type: 'solid', days: weekends, kind: 'weekend day', own: work.filter((commit) => workWeekday(commit.time) >= 5) },
+    { name: 'Bots', color: GROUPS.bot.color, type: 'dashed', days: weekdays + weekends, kind: 'day', own: commits.filter((commit) => !isWork(commit)) }
   ].filter(({ own }) => own.length >= ENOUGH);
 }
 
-export function dayCurveOption(commits: Commit[]): EChartsCoreOption {
-  const curves = dayCurveGroups(commits);
+/** Commits an hour on an average day of each kind, so a curve's area is its commits a day. */
+export function dayCurveOption(commits: Commit[], from: number, now: number): EChartsCoreOption {
+  const curves = dayCurveGroups(commits, from, now);
   return {
     ...BASE, legend: LEGEND,
     tooltip: {
       ...TOOLTIP, trigger: 'axis',
       formatter: (points: { data: [number, number]; seriesName: string; color: string }[]) => [
         `<b>${clock(points[0].data[0])}</b>`,
-        ...points.map((point) => `${dot(point.color)}${point.seriesName}: ${point.data[1].toFixed(1)}% an hour (${plural(curves.find((curve) => curve.name === point.seriesName)!.own.length, 'commit')} in all)`)
+        ...points.map((point) => {
+          const { own, days, kind } = curves.find((curve) => curve.name === point.seriesName)!;
+          return `${dot(point.color)}${point.seriesName}: ${point.data[1].toFixed(2)} an hour<br><span style="color:${TEXT_MUTED}">${(own.length / days).toFixed(1)} a ${kind}: ${plural(own.length, 'commit')} over ${plural(days, kind)}</span>`;
+        })
       ].join('<br>')
     },
     grid: { left: 46, right: 18, top: 40, bottom: 28 },
     xAxis: { ...AXIS, type: 'value', min: DAY_OPENS, max: DAY_OPENS + 24, interval: 4, axisLabel: { ...AXIS.axisLabel, formatter: clock }, splitLine: { show: false } },
-    yAxis: { ...AXIS, type: 'value', axisLabel: { ...AXIS.axisLabel, formatter: '{value}%' } },
-    series: curves.map(({ name, color, type, own }) => ({
+    yAxis: { ...AXIS, type: 'value' },
+    series: curves.map(({ name, color, type, own, days }) => ({
       type: 'line', name, color, showSymbol: false, lineStyle: { width: 2, type }, areaStyle: { opacity: type === 'solid' ? 0.15 : 0 },
-      data: hourDensity(own.map((commit) => commit.time))
+      data: hourRate(own.map((commit) => commit.time), days)
     }))
   };
 }
